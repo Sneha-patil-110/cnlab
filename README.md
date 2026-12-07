@@ -2,7 +2,7 @@
 
 | Q | Topic |
 |---|---|
-| [q1-cn-commands](q1-cn-commands) |  |
+| [q1-cn-commands](q1-cn-commands) | Computer Networks – Important 20 Commands |
 | [q2-tcp-hello-message](q2-tcp-hello-message) | TCP Socket Programming – Sending One Message (Client-Server Communication) |
 | [q3-crc-error-detection](q3-crc-error-detection) | Error Detection Using CRC for 16-Bit Data |
 | [q4-hamming-code](q4-hamming-code) | Error Detection and Correction for 16-Bit Data Using Hamming Code |
