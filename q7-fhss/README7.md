@@ -2,113 +2,220 @@
 
 ## 1. Sender Code
 
-```c
-#include<stdio.h>
-#include<stdlib.h>
-#include<string.h>
-#include<unistd.h>
-#include<sys/socket.h>
-#include<netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+#define PORT 8080
+#define MAX_DATA 1100
 
 int main()
 {
-    int server_socket, client_socket;
-    struct sockaddr_in server_addr;
-    socklen_t len;
+    int client_fd;
+    struct sockaddr_in server;
 
-    char data[] = "HELLOWORLD";
-    int hop[] = {2,0,3,1};      // Hopping sequence
-    char msg[50];
+    char data[MAX_DATA];
+    char signal[MAX_DATA];
 
-    server_socket = socket(AF_INET, SOCK_STREAM, 0);
+    int frequency[8] = {
+        200, 300, 400, 500,
+        600, 700, 800, 900
+    };
 
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(9000);
-    server_addr.sin_addr.s_addr = INADDR_ANY;
+    int hop[8] = {3, 6, 1, 5, 2, 7, 4, 0};
 
-    bind(server_socket,
-         (struct sockaddr*)&server_addr,
-         sizeof(server_addr));
+    int i;
+    int dataCount;
 
-    listen(server_socket,5);
+    client_fd = socket(AF_INET, SOCK_STREAM, 0);
 
-    len = sizeof(server_addr);
-
-    client_socket = accept(server_socket,
-                          (struct sockaddr*)&server_addr,
-                          &len);
-
-    printf("Sender:\n\n");
-
-    for(int i=0;i<strlen(data);i++)
+    if(client_fd < 0)
     {
-        sprintf(msg,"Freq F%d -> %c",
-                hop[i%4],
-                data[i]);
-
-        printf("%s\n",msg);
-
-        send(client_socket,
-             msg,
-             sizeof(msg),
-             0);
-
-        sleep(1);
+        printf("Socket creation failed\n");
+        return 1;
     }
 
-    close(client_socket);
-    close(server_socket);
+    printf("Socket created successfully\n");
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    if(connect(client_fd,
+               (struct sockaddr *)&server,
+               sizeof(server)) < 0)
+    {
+        printf("Connection failed\n");
+        close(client_fd);
+        return 1;
+    }
+
+    printf("Connected to server\n");
+
+    printf("\nEnter binary data: ");
+    scanf("%s", data);
+
+    dataCount = strlen(data);
+
+    printf("\nFHSS Transmission:\n");
+
+    for(i = 0; i < dataCount; i++)
+    {
+        int hopIndex;
+        int freq;
+
+        hopIndex = hop[i % 8];
+
+        freq = frequency[hopIndex];
+
+        printf("Bit = %c  Hop = %d  Frequency = %d kHz\n",
+               data[i],
+               hopIndex,
+               freq);
+
+        signal[i * 2] = data[i];
+
+        signal[i * 2 + 1] = hopIndex + '0';
+    }
+
+    signal[dataCount * 2] = '\0';
+
+    send(client_fd,
+         signal,
+         strlen(signal),
+         0);
+
+    printf("\nFHSS data sent successfully\n");
+
+    close(client_fd);
 
     return 0;
 }
-```
 
 ## 2. Receiver Code
 
-```c
-#include<stdio.h>
-#include<stdlib.h>
-#include<string.h>
-#include<unistd.h>
-#include<sys/socket.h>
-#include<netinet/in.h>
-#include<arpa/inet.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+#define PORT 8080
+#define MAX_DATA 1100
 
 int main()
 {
-    int client_socket;
-    struct sockaddr_in server_addr;
+    int server_fd, client_fd;
+    struct sockaddr_in server, client;
 
-    char msg[50];
-    int hop[]={2,0,3,1};
+    char received[MAX_DATA];
+    char recovered[MAX_DATA];
 
-    client_socket = socket(AF_INET,SOCK_STREAM,0);
+    int frequency[8] = {
+        200, 300, 400, 500,
+        600, 700, 800, 900
+    };
 
-    server_addr.sin_family=AF_INET;
-    server_addr.sin_port=htons(9000);
-    server_addr.sin_addr.s_addr=inet_addr("127.0.0.1");
+    int hop[8] = {3, 6, 1, 5, 2, 7, 4, 0};
 
-    connect(client_socket,
-            (struct sockaddr*)&server_addr,
-            sizeof(server_addr));
+    int i;
+    int dataCount;
+    int bitCount = 0;
 
-    printf("Receiver:\n\n");
+    socklen_t client_len = sizeof(client);
 
-    for(int i=0;i<10;i++)
+    server_fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if(server_fd < 0)
     {
-        recv(client_socket,msg,sizeof(msg),0);
-
-        printf("Listening on F%d : %s\n",
-                hop[i%4],
-                msg);
+        printf("Socket creation failed\n");
+        return 1;
     }
 
-    close(client_socket);
+    printf("Socket created successfully\n");
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = INADDR_ANY;
+\
+    if(bind(server_fd,
+            (struct sockaddr *)&server,
+            sizeof(server)) < 0)
+    {
+        printf("Bind failed\n");
+        close(server_fd);
+        return 1;
+    }
+
+    printf("Bind successful\n");
+
+    /* Listen */
+    listen(server_fd, 5);
+
+    printf("Waiting for client...\n");
+
+    client_fd = accept(server_fd,
+                       (struct sockaddr *)&client,
+                       &client_len);
+
+    if(client_fd < 0)
+    {
+        printf("Accept failed\n");
+        close(server_fd);
+        return 1;
+    }
+
+    printf("Client connected\n");
+
+    memset(received, 0, sizeof(received));
+
+    recv(client_fd,
+         received,
+         sizeof(received) - 1,
+         0);
+
+    dataCount = strlen(received);
+
+    printf("\nReceived FHSS Data:\n");
+
+
+    for(i = 0; i < dataCount; i = i + 2)
+    {
+        int bit;
+        int hopIndex;
+
+        bit = received[i] - '0';
+        hopIndex = received[i + 1] - '0';
+
+        printf("Bit = %d  Frequency = %d kHz\n",
+               bit,
+               frequency[hopIndex]);
+    }
+
+
+    for(i = 0; i < dataCount; i = i + 2)
+    {
+        int bit;
+        int hopIndex;
+
+        bit = received[i] - '0';
+        hopIndex = received[i + 1] - '0';
+
+        if(hopIndex == hop[bitCount % 8])
+        {
+            recovered[bitCount++] = bit + '0';
+        }
+    }
+
+    recovered[bitCount] = '\0';
+
+    printf("\nRecovered Data: %s\n", recovered);
+
+    close(client_fd);
+    close(server_fd);
 
     return 0;
 }
-```
-
 ## 3. Sender Code Explanation
 
 1. **Header Files:** The program includes the required header files for input/output operations, string handling, socket programming and network communication.
