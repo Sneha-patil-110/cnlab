@@ -2,7 +2,6 @@
 
 ## 1. Sender Code
 
-```c
 #include <stdio.h>
 
 int main()
@@ -25,7 +24,7 @@ int main()
     printf("Enter propagation time (Tp): ");
     scanf("%f", &Tp);
 
-    if (n <= 0 || n > 100 || Tt <= 0 || Tp < 0)
+    if (n <= 0 || n >= 100 || Tt <= 0 || Tp < 0)
     {
         printf("Invalid input!\n");
         return 1;
@@ -35,10 +34,11 @@ int main()
 
     for (int i = 1; i <= n; i++)
     {
-        outstanding[i] = 1;
-        transmitted[i] = 1;
-
         printf("\nTime: %.2f\n", currentTime);
+
+        transmitted[i] = 1;
+        outstanding[i] = 1;
+
         printf("Frame %d transmitted.\n", i);
 
         timer[i] = currentTime + Tt + 2 * Tp;
@@ -46,7 +46,7 @@ int main()
         printf("Timer started for Frame %d.\n", i);
         printf("Timer expiry time: %.2f\n", timer[i]);
 
-        printf("\nSender Window: [%d]\n", i);
+        printf("Sender Window: [%d]\n", i);
 
         printf("\nFrame Status Table:\n");
         printf("Frame\tOutstanding\tAcknowledge\tTransmitted\n");
@@ -58,12 +58,14 @@ int main()
                    acknowledge[j], transmitted[j]);
         }
 
-        currentTime += Tt + 2 * Tp;
+        currentTime = timer[i];
 
         acknowledge[i] = 1;
         outstanding[i] = 0;
 
-        printf("\nACK %d received at %.2f\n", i, currentTime);
+        printf("\nACK %d received at %.2f\n",
+               i, currentTime);
+
         printf("Timer stopped for Frame %d.\n", i);
 
         printf("\nUpdated Frame Status Table:\n");
@@ -79,9 +81,9 @@ int main()
         printf("\nSender window slides forward.\n");
     }
 
-    printf("\nTotal Sender Time: %.2f\n", currentTime);
+    printf("\nTotal Sender Time: %.2f units\n", currentTime);
 
-    printf("\nAll frames transmitted and acknowledged.\n");
+    printf("All frames transmitted and acknowledged.\n");
 
     return 0;
 }
@@ -89,77 +91,120 @@ int main()
 
 ## 2. Receiver Code
 
-```c
+
 #include <stdio.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+
+#define PORT 8080
+
+struct Message
+{
+    int packet_no;
+    int seq_no;
+    int attempt;
+};
 
 int main()
 {
-    int n;
-    int outstanding[100] = {0};
-    int acknowledge[100] = {0};
-    int transmitted[100] = {0};
+    int server_sock, client_sock;
+    struct sockaddr_in server, client;
+    socklen_t client_len = sizeof(client);
 
-    float Tt, Tp;
-    float currentTime = 0;
-    float receiveTime[100];
+    struct Message msg, ack;
+    int expected_seq = 0;
 
-    printf("Enter number of frames: ");
-    scanf("%d", &n);
+    server_sock = socket(AF_INET, SOCK_STREAM, 0);
 
-    printf("Enter transmission time (Tt): ");
-    scanf("%f", &Tt);
-
-    printf("Enter propagation time (Tp): ");
-    scanf("%f", &Tp);
-
-    if (n <= 0 || n > 100 || Tt <= 0 || Tp < 0)
+    if (server_sock < 0)
     {
-        printf("Invalid input!\n");
+        perror("Socket error");
         return 1;
     }
 
-    printf("\n--- RECEIVER SIDE SIMULATION ---\n");
+    int option = 1;
 
-    for (int i = 1; i <= n; i++)
+    setsockopt(server_sock, SOL_SOCKET, SO_REUSEADDR,
+               &option, sizeof(option));
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = INADDR_ANY;
+
+    if (bind(server_sock, (struct sockaddr *)&server,
+             sizeof(server)) < 0)
     {
-        transmitted[i] = 1;
-        outstanding[i] = 1;
-
-        receiveTime[i] = currentTime + Tt + Tp;
-
-        printf("\nTime: %.2f\n", receiveTime[i]);
-        printf("Frame %d received successfully.\n", i);
-
-        acknowledge[i] = 1;
-        outstanding[i] = 0;
-
-        printf("ACK %d sent to sender.\n", i);
-
-        printf("\nReceiver Window: [%d]\n", i);
-
-        printf("\nFrame Status Table:\n");
-        printf("Frame\tOutstanding\tAcknowledge\tTransmitted\n");
-
-        for (int j = 1; j <= n; j++)
-        {
-            printf("%d\t%d\t\t%d\t\t%d\n",
-                   j, outstanding[j],
-                   acknowledge[j], transmitted[j]);
-        }
-
-        currentTime += Tt + 2 * Tp;
-
-        printf("\nReceiver window slides forward.\n");
+        perror("Bind error");
+        close(server_sock);
+        return 1;
     }
 
-    printf("\nTotal Receiver Time: %.2f\n",
-           receiveTime[n]);
+    listen(server_sock, 5);
 
-    printf("\nAll frames received successfully.\n");
+    printf("Receiver waiting...\n");
+
+    client_sock = accept(server_sock,
+                         (struct sockaddr *)&client,
+                         &client_len);
+
+    if (client_sock < 0)
+    {
+        perror("Accept error");
+        close(server_sock);
+        return 1;
+    }
+
+    printf("Sender connected.\n\n");
+
+    while (1)
+    {
+        int received = recv(client_sock, &msg,
+                            sizeof(msg), MSG_WAITALL);
+
+        if (received <= 0)
+            break;
+
+        printf("----------------------------------\n");
+
+        printf("Receiver: Packet %d received\n",
+               msg.packet_no);
+
+        printf("Sequence Number = %d\n", msg.seq_no);
+
+        printf("Transmission Attempt = %d\n",
+               msg.attempt);
+
+        if (msg.seq_no == expected_seq)
+        {
+            printf("Receiver: New packet accepted\n");
+
+            expected_seq = 1 - expected_seq;
+        }
+        else
+        {
+            printf("Receiver: Duplicate packet detected\n");
+        }
+
+        ack.packet_no = msg.packet_no;
+        ack.seq_no = msg.seq_no;
+        ack.attempt = msg.attempt;
+
+        printf("Receiver: ACK %d sent\n\n", ack.seq_no);
+
+        if (send(client_sock, &ack, sizeof(ack), 0)
+            != sizeof(ack))
+        {
+            perror("ACK send error");
+            break;
+        }
+    }
+
+    close(client_sock);
+    close(server_sock);
 
     return 0;
 }
-```
 
 ## 3. Sender Code Explanation
 
