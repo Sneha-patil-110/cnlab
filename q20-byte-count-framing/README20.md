@@ -1,136 +1,111 @@
 # Byte Count Framing
 
 ## 1. Sender Code
-
-```c
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
 
 int main()
 {
     int sock;
-    struct sockaddr_in receiver;
+    char data[100];
+    char frame[105];
 
-    char data[10][50];
-    char frame[500] = "";
-    char count[20];
+    int count;
+    int k = 0;
 
-    int n, i;
+    struct sockaddr_in server;
 
-    printf("Enter number of frames: ");
-    scanf("%d", &n);
-
-    for(i = 0; i < n; i++)
-    {
-        printf("Enter data for frame %d: ", i + 1);
-        scanf("%s", data[i]);
-    }
-
-    // Create byte-count frame
-    for(i = 0; i < n; i++)
-    {
-        sprintf(count, "%zu", strlen(data[i]));
-        strcat(frame, count);
-        strcat(frame, data[i]);
-    }
-
-    printf("\nTransmitted Frame: %s\n", frame);
-
-    // Create TCP socket
     sock = socket(AF_INET, SOCK_STREAM, 0);
 
-    receiver.sin_family = AF_INET;
-    receiver.sin_port = htons(9000);
-    receiver.sin_addr.s_addr = inet_addr("127.0.0.1");
+    server.sin_family = AF_INET;
+    server.sin_port = htons(8080);
+    server.sin_addr.s_addr = inet_addr("127.0.0.1");
 
-    // Connect to receiver
-    connect(sock,
-            (struct sockaddr *)&receiver,
-            sizeof(receiver));
+    connect(sock, (struct sockaddr *)&server, sizeof(server));
 
-    // Send framed data
-    send(sock, frame, sizeof(frame), 0);
+    printf("Enter data: ");
+    scanf("%s", data);
 
-    printf("Frame sent to receiver.\n");
+    /* Calculate total frame size */
+    count = strlen(data) + 1;   // +1 for count byte
+
+    /* Add count at beginning */
+    frame[k++] = count;
+
+    /* Add data */
+    for (int i = 0; data[i] != '\0'; i++)
+    {
+        frame[k++] = data[i];
+    }
+
+    send(sock, frame, k, 0);
+
+    printf("Frame sent with Byte Count: %d\n", count);
 
     close(sock);
 
     return 0;
 }
-```
 
 ## 2. Receiver Code
 
-```c
 #include <stdio.h>
-#include <string.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
 
 int main()
 {
-    int sock, client;
-    struct sockaddr_in receiver;
+    int server_fd, client_fd;
 
-    char frame[500];
-    char data[500] = "";
+    char frame[100];
+    char data[100];
 
-    int i = 0;
-    int len;
-    int j;
+    int count;
+    int i;
 
-    // Create TCP socket
-    sock = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in server, client;
+    socklen_t len = sizeof(client);
 
-    receiver.sin_family = AF_INET;
-    receiver.sin_port = htons(9000);
-    receiver.sin_addr.s_addr = INADDR_ANY;
+    server_fd = socket(AF_INET, SOCK_STREAM, 0);
 
-    // Bind
-    bind(sock,
-         (struct sockaddr *)&receiver,
-         sizeof(receiver));
+    server.sin_family = AF_INET;
+    server.sin_port = htons(8080);
+    server.sin_addr.s_addr = INADDR_ANY;
 
-    // Listen
-    listen(sock, 5);
+    bind(server_fd, (struct sockaddr *)&server, sizeof(server));
 
-    printf("Waiting for sender...\n");
+    listen(server_fd, 5);
 
-    // Accept connection
-    client = accept(sock, NULL, NULL);
+    printf("Receiver waiting...\n");
 
-    // Receive framed data
-    recv(client, frame, sizeof(frame), 0);
+    client_fd = accept(server_fd,
+                       (struct sockaddr *)&client,
+                       &len);
 
-    printf("\nReceived Frame: %s\n", frame);
+    recv(client_fd, frame, sizeof(frame), 0);
 
-    // Byte-count decoding
-    while(i < strlen(frame))
+    /* Read byte count */
+    count = frame[0];
+
+    printf("Byte Count: %d\n", count);
+
+    /* Read data according to count */
+    for (i = 1; i < count; i++)
     {
-        len = frame[i] - '0';
-        i++;
-
-        for(j = 0; j < len; j++)
-        {
-            strncat(data, &frame[i], 1);
-            i++;
-        }
+        data[i - 1] = frame[i];
     }
 
-    printf("\nOriginal Data: %s\n", data);
+    data[i - 1] = '\0';
 
-    close(client);
-    close(sock);
+    printf("Received Data: %s\n", data);
+
+    close(client_fd);
+    close(server_fd);
 
     return 0;
 }
-```
 
 ## 3. Sender Code Explanation
 
