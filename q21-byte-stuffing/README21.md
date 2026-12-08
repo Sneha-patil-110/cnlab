@@ -2,150 +2,134 @@
 
 ## 1. Sender Code
 
-```c
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
 
 int main()
 {
     int sock;
-    struct sockaddr_in receiver;
 
-    char data[100];
-    char frame[200] = "";
-    char ch[2];
+    char data[200];
+    char stuffed[400];
 
-    int i;
+    int i = 0;
+    int k = 0;
+
+    struct sockaddr_in server;
+
+    sock = socket(AF_INET, SOCK_STREAM, 0);
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(8082);
+    server.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    connect(sock, (struct sockaddr *)&server, sizeof(server));
 
     printf("Enter data: ");
-    scanf("%s", data);
+    scanf("%199s", data);
 
-    // Add starting flag
-    strcat(frame, "F");
+    /* Starting FLAG */
+    stuffed[k++] = 'F';
 
-    for(i = 0; data[i] != '\0'; i++)
+    /* Byte stuffing */
+    while (data[i] != '\0')
     {
-        // If data contains F or E, add escape E
-        if(data[i] == 'F' || data[i] == 'E')
+        if (data[i] == 'F' || data[i] == 'E')
         {
-            strcat(frame, "E");
+            stuffed[k++] = 'E';
+            stuffed[k++] = data[i];
         }
-
-        ch[0] = data[i];
-        ch[1] = '\0';
-
-        strcat(frame, ch);
-    }
-
-    // Add ending flag
-    strcat(frame, "F");
-
-    printf("\nOriginal Data: %s\n", data);
-    printf("Stuffed Frame: %s\n", frame);
-
-    // Create TCP socket
-    sock = socket(AF_INET, SOCK_STREAM, 0);
-
-    receiver.sin_family = AF_INET;
-    receiver.sin_port = htons(9000);
-    receiver.sin_addr.s_addr = inet_addr("127.0.0.1");
-
-    // Connect to receiver
-    connect(sock,
-            (struct sockaddr *)&receiver,
-            sizeof(receiver));
-
-    // Send stuffed frame
-    send(sock, frame, strlen(frame) + 1, 0);
-
-    printf("Frame sent to receiver.\n");
-
-    close(sock);
-
-    return 0;
-}
-```
-
-## 2. Receiver Code
-
-```c
-#include <stdio.h>
-#include <string.h>
-#include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-
-int main()
-{
-    int sock, client;
-    struct sockaddr_in receiver;
-
-    char frame[200];
-    char data[100];
-
-    int i, j = 0;
-    int length;
-
-    // Create TCP socket
-    sock = socket(AF_INET, SOCK_STREAM, 0);
-
-    receiver.sin_family = AF_INET;
-    receiver.sin_port = htons(9000);
-    receiver.sin_addr.s_addr = INADDR_ANY;
-
-    // Bind
-    bind(sock,
-         (struct sockaddr *)&receiver,
-         sizeof(receiver));
-
-    // Listen
-    listen(sock, 5);
-
-    printf("Waiting for sender...\n");
-
-    // Accept connection
-    client = accept(sock, NULL, NULL);
-
-    // Receive stuffed frame
-    recv(client, frame, sizeof(frame), 0);
-
-    printf("\nReceived Stuffed Frame: %s\n", frame);
-
-    length = strlen(frame);
-
-    // Start after starting flag
-    i = 1;
-
-    // Stop before ending flag
-    while(i < length - 1)
-    {
-        if(frame[i] == 'E')
+        else
         {
-            // Skip escape character
-            i++;
+            stuffed[k++] = data[i];
         }
-
-        data[j] = frame[i];
-        j++;
 
         i++;
     }
 
-    data[j] = '\0';
+    /* Ending FLAG */
+    stuffed[k++] = 'F';
 
-    printf("Original Data: %s\n", data);
+    stuffed[k] = '\0';
 
-    close(client);
+    send(sock, stuffed, k + 1, 0);
+
+    printf("Stuffed Frame: %s\n", stuffed);
+
     close(sock);
 
     return 0;
 }
-```
+## 2. Receiver Code
+
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+int main()
+{
+    int server_fd, client_fd;
+
+    char data[400];
+    char result[200];
+
+    int i = 1;
+    int k = 0;
+
+    struct sockaddr_in server, client;
+    socklen_t len = sizeof(client);
+
+    server_fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(8082);
+    server.sin_addr.s_addr = INADDR_ANY;
+
+    bind(server_fd, (struct sockaddr *)&server, sizeof(server));
+
+    listen(server_fd, 5);
+
+    printf("Byte Stuffing Receiver waiting...\n");
+
+    client_fd = accept(server_fd,
+                       (struct sockaddr *)&client,
+                       &len);
+
+    int n = recv(client_fd, data, sizeof(data), 0);
+    data[n] = '\0';
+
+    /* Skip starting FLAG */
+    i = 1;
+
+    /* De-stuffing */
+    while (i < n - 1)
+    {
+        if (data[i] == 'E')
+        {
+            i++;
+            result[k++] = data[i];
+        }
+        else
+        {
+            result[k++] = data[i];
+        }
+
+        i++;
+    }
+
+    result[k] = '\0';
+
+    printf("Received Frame: %s\n", data);
+    printf("After De-stuffing: %s\n", result);
+
+    close(client_fd);
+    close(server_fd);
+
+    return 0;
+}
 
 ## 3. Sender Code Explanation
 
