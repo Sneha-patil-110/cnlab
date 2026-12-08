@@ -2,103 +2,148 @@
 
 ## 1. Sender Code
 
-```c
-#include<stdio.h>
-#include<stdlib.h>
-#include<sys/types.h>
-#include<sys/socket.h>
-#include<netinet/in.h>
-#include<unistd.h>
 
-int main()
-{
-//create Socket
-int clientsocket,a,b,sum;
-//char serverresponse[256];
-struct sockaddr_in serveraddress;
-
-clientsocket=socket(AF_INET,SOCK_STREAM,0);// create socket
-//SOCKET function returns the integer
-if(clientsocket<0)
-printf("socket is not created\n");
-else 
-printf("socket is created succesfully\n");
-
-serveraddress.sin_family=AF_INET;
-serveraddress.sin_port=htons(9000);
-//serveraddress.sin_addr.s_addr= htons("192.168.56.1");
-serveraddress.sin_addr.s_addr= INADDR_ANY;
-
-int constatus=connect(clientsocket,(struct sockaddr *) &serveraddress, sizeof(serveraddress));
- 
- if(constatus==-1)
- printf("there was an error in the connection\n");
- else 
- printf("connection is estableshed");
- 
-
- char serverresponse[256];
- int len=sizeof(serverresponse);
- recv(clientsocket,&serverresponse,len,0);
- 
- printf("The reply from the server is:%s\n",serverresponse);
- 
- close(clientsocket);
- 
- return 0;
- 
- }
-```
-
-## 2. Receiver Code
-
-```c
-#include<stdio.h>
-#include<stdlib.h>
-#include<sys/types.h>
-#include<sys/socket.h>
-#include<netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 
 int main()
 {
-int serversocket,client_socket,bindstatus,a,b,sum=0;
-char servermessage[256]="Hello Client and we are connected now";
-struct sockaddr_in serveraddress;
+    int clientsocket;
+    struct sockaddr_in serveraddress;
+    char serverresponse[256];
 
+    // Create socket
+    clientsocket = socket(AF_INET, SOCK_STREAM, 0);
 
-serversocket=socket(AF_INET,SOCK_STREAM,0);
-if(serversocket<0)
-printf("socket failed");
-serveraddress.sin_family=AF_INET;
-serveraddress.sin_port=htons(9000);
-//serveraddress.sin_addr.s_addr= htons("192.168.56.1");
-serveraddress.sin_addr.s_addr= INADDR_ANY;
+    if (clientsocket < 0)
+    {
+        printf("Socket creation failed\n");
+        return 1;
+    }
 
-bindstatus=bind(serversocket,(struct sockaddr *)&serveraddress, sizeof(serveraddress));
-if(bindstatus<0)
-printf("binding failed\n");
-else
-printf("binding is successful\n");
+    printf("Socket created successfully\n");
 
-listen(serversocket,3);
-printf("Send reply to the client\n");
+    // Configure server address
+    serveraddress.sin_family = AF_INET;
+    serveraddress.sin_port = htons(9000);
+    serveraddress.sin_addr.s_addr = inet_addr("127.0.0.1");
 
-//clientsocket=accept(serversocket,( struct sockaddr *)&clientsocket, sizeof(clientsocket));
-client_socket=accept(serversocket,NULL,NULL);
-if(client_socket<0)
-printf("connection is rejected by server\n");
-else
-printf("connection is accepted by server\n");
-printf("\n");
+    // Connect to server
+    if (connect(clientsocket, (struct sockaddr *)&serveraddress,
+                sizeof(serveraddress)) < 0)
+    {
+        printf("Connection failed\n");
+        close(clientsocket);
+        return 1;
+    }
 
-send(client_socket,servermessage,sizeof(servermessage),0);
+    printf("Connection established\n");
 
-close(serversocket);
-return 0;
+    // Receive message
+    int n = recv(clientsocket, serverresponse,
+                 sizeof(serverresponse) - 1, 0);
 
+    if (n < 0)
+    {
+        printf("Receive failed\n");
+    }
+    else if (n == 0)
+    {
+        printf("Server disconnected\n");
+    }
+    else
+    {
+        serverresponse[n] = '\0';
+        printf("Reply from server: %s\n", serverresponse);
+    }
+
+    close(clientsocket);
+
+    return 0;
 }
-```
+
+## 2. Receiver Code
+
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <unistd.h>
+
+int main()
+{
+    int serversocket, client_socket;
+    struct sockaddr_in serveraddress;
+
+    char servermessage[] = "Hello Client and we are connected now";
+
+    // Create socket
+    serversocket = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (serversocket < 0)
+    {
+        printf("Socket creation failed\n");
+        return 1;
+    }
+
+    printf("Socket created successfully\n");
+
+    // Configure server address
+    serveraddress.sin_family = AF_INET;
+    serveraddress.sin_port = htons(9000);
+    serveraddress.sin_addr.s_addr = INADDR_ANY;
+
+    // Bind socket
+    if (bind(serversocket, (struct sockaddr *)&serveraddress,
+             sizeof(serveraddress)) < 0)
+    {
+        printf("Binding failed\n");
+        close(serversocket);
+        return 1;
+    }
+
+    printf("Binding successful\n");
+
+    // Listen for client
+    listen(serversocket, 3);
+
+    printf("Waiting for client connection...\n");
+
+    // Accept connection
+    client_socket = accept(serversocket, NULL, NULL);
+
+    if (client_socket < 0)
+    {
+        printf("Connection rejected\n");
+        close(serversocket);
+        return 1;
+    }
+
+    printf("Connection accepted\n");
+
+    // Send message
+    if (send(client_socket, servermessage,
+             sizeof(servermessage), 0) < 0)
+    {
+        printf("Message sending failed\n");
+    }
+    else
+    {
+        printf("Message sent successfully\n");
+    }
+
+    close(client_socket);
+    close(serversocket);
+
+    return 0;
+}
 
 ## 3. Sender Code Explanation
 
