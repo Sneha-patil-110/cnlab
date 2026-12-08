@@ -2,142 +2,63 @@
 
 ## 1. Sender Code
 
-```c
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
 
 int main()
 {
     int sock;
-    struct sockaddr_in receiver;
 
-    char data[100];
-    char frame[300] = "01111110";
+    char data[400];
+    char result[200];
 
-    int i, j = 8;
+    int i = 8;       // Skip starting FLAG
+    int k = 0;
     int count = 0;
 
-    printf("Enter data bits: ");
-    scanf("%s", data);
+    struct sockaddr_in server;
 
-    // Bit stuffing
-    for(i = 0; data[i] != '\0'; i++)
+    sock = socket(AF_INET, SOCK_STREAM, 0);
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(8082);
+    server.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    connect(sock, (struct sockaddr *)&server, sizeof(server));
+
+    printf("Enter binary data: ");
+    scanf("%199s", data);
+
+    /* Send original data to server */
+    send(sock, data, strlen(data) + 1, 0);
+
+    /* Receive stuffed frame */
+    int n = recv(sock, data, sizeof(data) - 1, 0);
+    data[n] = '\0';
+
+    printf("Received Stuffed Frame: %s\n", data);
+
+    /*
+       Start from i = 8
+       because first 8 bits are FLAG
+    */
+
+    while (i < n - 8)
     {
-        frame[j++] = data[i];
+        result[k++] = data[i];
 
-        if(data[i] == '1')
+        if (data[i] == '1')
         {
             count++;
 
-            if(count == 5)
+            if (count == 5)
             {
-                frame[j++] = '0';
-                count = 0;
-            }
-        }
-        else
-        {
-            count = 0;
-        }
-    }
-
-    // Add ending flag
-    strcpy(&frame[j], "01111110");
-
-    printf("\nOriginal Data: %s\n", data);
-    printf("Stuffed Frame: %s\n", frame);
-
-    // Create TCP socket
-    sock = socket(AF_INET, SOCK_STREAM, 0);
-
-    receiver.sin_family = AF_INET;
-    receiver.sin_port = htons(9000);
-    receiver.sin_addr.s_addr = inet_addr("127.0.0.1");
-
-    // Connect to receiver
-    connect(sock,
-            (struct sockaddr *)&receiver,
-            sizeof(receiver));
-
-    // Send stuffed frame
-    send(sock, frame, strlen(frame) + 1, 0);
-
-    printf("Frame sent to receiver.\n");
-
-    close(sock);
-
-    return 0;
-}
-```
-
-## 2. Receiver Code
-
-```c
-#include <stdio.h>
-#include <string.h>
-#include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-
-int main()
-{
-    int sock, client;
-    struct sockaddr_in receiver;
-
-    char frame[300];
-    char data[200];
-
-    int i, j = 0;
-    int count = 0;
-    int length;
-
-    // Create TCP socket
-    sock = socket(AF_INET, SOCK_STREAM, 0);
-
-    receiver.sin_family = AF_INET;
-    receiver.sin_port = htons(9000);
-    receiver.sin_addr.s_addr = INADDR_ANY;
-
-    // Bind
-    bind(sock,
-         (struct sockaddr *)&receiver,
-         sizeof(receiver));
-
-    // Listen
-    listen(sock, 5);
-
-    printf("Waiting for sender...\n");
-
-    // Accept connection
-    client = accept(sock, NULL, NULL);
-
-    // Receive stuffed frame
-    recv(client, frame, sizeof(frame), 0);
-
-    printf("\nReceived Stuffed Frame: %s\n", frame);
-
-    length = strlen(frame);
-
-    // Skip starting flag
-    i = 8;
-
-    // Remove ending flag
-    while(i < length - 8)
-    {
-        data[j++] = frame[i];
-
-        if(frame[i] == '1')
-        {
-            count++;
-
-            if(count == 5)
-            {
-                // Skip stuffed 0
+                /*
+                   Next bit is the stuffed 0.
+                   Skip it.
+                */
                 i++;
                 count = 0;
             }
@@ -150,17 +71,103 @@ int main()
         i++;
     }
 
-    data[j] = '\0';
+    result[k] = '\0';
 
-    printf("Original Data: %s\n", data);
+    printf("After De-stuffing: %s\n", result);
 
-    close(client);
     close(sock);
 
     return 0;
 }
-```
+## 2. Receiver Code
 
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+int main()
+{
+    int server_fd, client_fd;
+
+    char data[200];
+    char stuffed[400];
+
+    int i = 0;
+    int k = 0;
+    int count = 0;
+
+    char flag[] = "01111110";
+
+    struct sockaddr_in server, client;
+    socklen_t len = sizeof(client);
+
+    server_fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(8082);
+    server.sin_addr.s_addr = INADDR_ANY;
+
+    bind(server_fd, (struct sockaddr *)&server, sizeof(server));
+
+    listen(server_fd, 5);
+
+    printf("Bit Stuffing Server waiting...\n");
+
+    client_fd = accept(server_fd,
+                       (struct sockaddr *)&client,
+                       &len);
+
+    int n = recv(client_fd, data, sizeof(data) - 1, 0);
+    data[n] = '\0';
+
+    /* Add starting FLAG */
+    for (int j = 0; j < 8; j++)
+    {
+        stuffed[k++] = flag[j];
+    }
+
+    /* Bit stuffing */
+    while (data[i] != '\0')
+    {
+        stuffed[k++] = data[i];
+
+        if (data[i] == '1')
+        {
+            count++;
+
+            if (count == 5)
+            {
+                stuffed[k++] = '0';
+                count = 0;
+            }
+        }
+        else
+        {
+            count = 0;
+        }
+
+        i++;
+    }
+
+    /* Add ending FLAG */
+    for (int j = 0; j < 8; j++)
+    {
+        stuffed[k++] = flag[j];
+    }
+
+    stuffed[k] = '\0';
+
+    send(client_fd, stuffed, k + 1, 0);
+
+    printf("Bit stuffing completed.\n");
+    printf("Stuffed frame: %s\n", stuffed);
+
+    close(client_fd);
+    close(server_fd);
+
+    return 0;
+}
 ## 3. Sender Code Explanation
 
 1. **Header Files:** The program includes header files for input/output, string handling, and socket programming. These are required for reading data and communicating between sender and receiver.
