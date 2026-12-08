@@ -1,6 +1,6 @@
 # Practical: File Transfer Using TCP Socket Programming (Text, Audio and Video Files)
 
-## 1. Sender Code
+## 1.tcp Sender Code
 
 ```c
 #include <stdio.h>
@@ -316,7 +316,7 @@ int main(void)
 }
 ```
 
-## 2. Receiver Code
+## 2.tcp Receiver Code
 
 ```c
 #include <stdio.h>
@@ -511,6 +511,463 @@ int main(void)
     return 0;
 }
 ```
+## udp reciver
+#include "file_transfer.h"
+#include <libgen.h>
+
+static void setup_working_directory(void)
+{
+    char exePath[1024];
+    ssize_t len = readlink("/proc/self/exe", exePath, sizeof(exePath) - 1);
+    if (len != -1)
+    {
+        exePath[len] = '\0';
+        char *dir = dirname(exePath);
+        if (dir && strcmp(dir, ".") != 0)
+        {
+            chdir(dir);
+        }
+    }
+}
+
+int main(void)
+{
+    setup_working_directory();
+
+    int sockfd;
+    struct sockaddr_in server, sender;
+    socklen_t senderLen = sizeof(sender);
+
+    FilePacket packet;
+    AckPacket ack;
+
+    FILE *fp = NULL;
+    char outputPath[512] = "";
+    uint64_t expectedSize = 0;
+    uint64_t receivedSize = 0;
+    int expectedSeq = 1;
+    int transferStarted = 0;
+
+    mkdir("received_files", 0755);
+
+    sockfd = socket(AF_INET, SOCK_DGRAM, 0);
+
+    if (sockfd < 0)
+    {
+        perror("Socket creation failed");
+        return 1;
+    }
+
+    memset(&server, 0, sizeof(server));
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = INADDR_ANY;
+
+    if (bind(sockfd, (struct sockaddr *)&server,
+             sizeof(server)) < 0)
+    {
+        perror("Bind failed");
+        close(sockfd);
+        return 1;
+    }
+
+    // One-second timeout is also used while waiting for duplicate ENDs.
+    struct timeval timeout = {1, 0};
+
+    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO,
+               &timeout, sizeof(timeout));
+
+    printf("UDP file receiver listening on port %d...\n", PORT);
+    printf("Waiting for a file...\n");
+
+    while (1)
+    {
+        senderLen = sizeof(sender);
+
+        ssize_t n = recvfrom(
+            sockfd, &packet, sizeof(packet), 0,
+            (struct sockaddr *)&sender, &senderLen
+        );
+
+        if (n < 0)
+        {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+
+            perror("recvfrom");
+            break;
+        }
+
+        if (n != sizeof(packet))
+        {
+            printf("Invalid packet received.\n");
+            continue;
+        }
+
+        if (packet.type == START_PACKET)
+        {
+            // Only accept a simple filename, not a path.
+            if (strchr(packet.filename, '/') != NULL ||
+                strchr(packet.filename, '\\') != NULL ||
+                strstr(packet.filename, "..") != NULL ||
+                packet.filename[0] == '\0' ||
+                packet.fileSize > 1000000000ULL)
+            {
+                printf("Invalid filename or file too large.\n");
+                continue;
+            }
+
+            if (!transferStarted)
+            {
+                snprintf(outputPath, sizeof(outputPath),
+                         "received_files/%s", packet.filename);
+
+                fp = fopen(outputPath, "wb");
+
+                if (fp == NULL)
+                {
+                    perror("Cannot create output file");
+                    continue;
+                }
+
+                expectedSize = packet.fileSize;
+                receivedSize = 0;
+                expectedSeq = 1;
+                transferStarted = 1;
+
+                printf("\nReceiving file: %s\n", packet.filename);
+                printf("Expected size: %llu bytes\n",
+                       (unsigned long long)expectedSize);
+            }
+
+            ack.ack = 0;
+            sendto(sockfd, &ack, sizeof(ack), 0,
+                   (struct sockaddr *)&sender, senderLen);
+        }
+        else if (packet.type == DATA_PACKET && transferStarted)
+        {
+            if (packet.dataLen < 1 ||
+                packet.dataLen > CHUNK_SIZE)
+                continue;
+
+            if (packet.seq == expectedSeq)
+            {
+                if (receivedSize + (uint64_t)packet.dataLen >
+                    expectedSize)
+                {
+                    printf("Unexpected extra data; aborting.\n");
+                    fclose(fp);
+                    fp = NULL;
+                    transferStarted = 0;
+                    continue;
+                }
+
+                size_t written = fwrite(
+                    packet.data, 1, packet.dataLen, fp
+                );
+
+                if (written != (size_t)packet.dataLen)
+                {
+                    perror("File write failed");
+                    fclose(fp);
+                    fp = NULL;
+                    transferStarted = 0;
+                    continue;
+                }
+
+                receivedSize += written;
+                printf("Received packet %d (%d bytes)\n",
+                       packet.seq, packet.dataLen);
+
+                expectedSeq++;
+            }
+
+            // ACK the most recently accepted packet, including duplicates.
+            if (packet.seq < expectedSeq)
+            {
+                ack.ack = packet.seq;
+
+                sendto(sockfd, &ack, sizeof(ack), 0,
+                       (struct sockaddr *)&sender, senderLen);
+            }
+        }
+        else if (packet.type == END_PACKET && transferStarted)
+        {
+            if (packet.seq != expectedSeq ||
+                receivedSize != expectedSize)
+            {
+                printf("End packet received, but size/sequence mismatches.\n");
+                continue;
+            }
+
+            if (fclose(fp) != 0)
+            {
+                perror("File close failed");
+                fp = NULL;
+                transferStarted = 0;
+                continue;
+            }
+
+            fp = NULL;
+            transferStarted = 0;
+
+            char fullPath[1024];
+            if (realpath(outputPath, fullPath) != NULL)
+                printf("\nFile saved to: %s\n", fullPath);
+            else
+                printf("\nFile saved to: %s\n", outputPath);
+            printf("Received %llu of %llu bytes.\n",
+                   (unsigned long long)receivedSize,
+                   (unsigned long long)expectedSize);
+
+            ack.ack = packet.seq;
+
+            sendto(sockfd, &ack, sizeof(ack), 0,
+                   (struct sockaddr *)&sender, senderLen);
+
+            printf("Transfer completed. Waiting briefly for duplicate final packets...\n");
+
+            /*
+               Keep the receiver alive briefly so it can acknowledge
+               a retransmitted END if the original ACK was lost.
+            */
+            for (int i = 0; i < 6; i++)
+            {
+                senderLen = sizeof(sender);
+
+                ssize_t extra = recvfrom(
+                    sockfd, &packet, sizeof(packet), 0,
+                    (struct sockaddr *)&sender, &senderLen
+                );
+
+                if (extra == sizeof(packet) &&
+                    packet.type == END_PACKET &&
+                    packet.seq == expectedSeq)
+                {
+                    ack.ack = packet.seq;
+
+                    sendto(sockfd, &ack, sizeof(ack), 0,
+                           (struct sockaddr *)&sender, senderLen);
+                }
+            }
+
+            printf("Receiver ready for another file.\n");
+        }
+    }
+
+    if (fp != NULL)
+        fclose(fp);
+
+    close(sockfd);
+    return 0;
+}
+## udp sender
+#include "file_transfer.h"
+#include <libgen.h>
+
+static void setup_working_directory(void)
+{
+    char exePath[1024];
+    ssize_t len = readlink("/proc/self/exe", exePath, sizeof(exePath) - 1);
+    if (len != -1)
+    {
+        exePath[len] = '\0';
+        char *dir = dirname(exePath);
+        if (dir && strcmp(dir, ".") != 0)
+        {
+            chdir(dir);
+        }
+    }
+}
+
+static int sendReliable(int sockfd, struct sockaddr_in *receiver,
+                        FilePacket *packet)
+{
+    socklen_t addrLen = sizeof(*receiver);
+
+    for (int attempt = 0; attempt < MAX_RETRIES; attempt++)
+    {
+        if (sendto(sockfd, packet, sizeof(*packet), 0,
+                   (struct sockaddr *)receiver, addrLen) < 0)
+        {
+            perror("sendto");
+            return 0;
+        }
+
+        AckPacket ack;
+        struct sockaddr_in from;
+        socklen_t fromLen = sizeof(from);
+
+        ssize_t n = recvfrom(sockfd, &ack, sizeof(ack), 0,
+                             (struct sockaddr *)&from, &fromLen);
+
+        if (n == sizeof(ack) &&
+            from.sin_addr.s_addr == receiver->sin_addr.s_addr &&
+            from.sin_port == receiver->sin_port &&
+            ack.ack == packet->seq)
+        {
+            return 1;
+        }
+
+        printf("Timeout or incorrect ACK; retry %d/%d\n",
+               attempt + 1, MAX_RETRIES);
+    }
+
+    return 0;
+}
+
+int main(void)
+{
+    setup_working_directory();
+
+    int sockfd;
+    FILE *fp;
+    char filepath[512];
+    char filename[MAX_FILENAME];
+
+    struct sockaddr_in receiver;
+    FilePacket packet;
+
+    printf("UDP FILE TRANSFER - SENDER\n");
+    printf("Enter file path to send:\n");
+    printf("Examples: sample.sh, sample.txt, sample.mp3, sample.mp4\n");
+    printf("File path: ");
+
+    if (scanf("%511s", filepath) != 1)
+        return 1;
+
+    fp = fopen(filepath, "rb");
+
+    if (fp == NULL)
+    {
+        char fallback[600];
+        snprintf(fallback, sizeof(fallback), "sender_files/%s", filepath);
+        fp = fopen(fallback, "rb");
+    }
+
+    if (fp == NULL)
+    {
+        perror("Cannot open file");
+        return 1;
+    }
+
+    // Extract filename from the path.
+    const char *base = strrchr(filepath, '/');
+    base = (base == NULL) ? filepath : base + 1;
+
+    if (strlen(base) == 0 || strlen(base) >= sizeof(filename))
+    {
+        printf("Invalid filename.\n");
+        fclose(fp);
+        return 1;
+    }
+
+    strcpy(filename, base);
+
+    // Determine file size.
+    if (fseek(fp, 0, SEEK_END) != 0)
+    {
+        perror("fseek");
+        fclose(fp);
+        return 1;
+    }
+
+    long fileSize = ftell(fp);
+
+    if (fileSize < 0 || fseek(fp, 0, SEEK_SET) != 0)
+    {
+        perror("File size/seek error");
+        fclose(fp);
+        return 1;
+    }
+
+    sockfd = socket(AF_INET, SOCK_DGRAM, 0);
+
+    if (sockfd < 0)
+    {
+        perror("Socket creation failed");
+        fclose(fp);
+        return 1;
+    }
+
+    // Wait up to one second for an ACK.
+    struct timeval timeout = {1, 0};
+
+    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO,
+               &timeout, sizeof(timeout));
+
+    memset(&receiver, 0, sizeof(receiver));
+    receiver.sin_family = AF_INET;
+    receiver.sin_port = htons(PORT);
+
+    // Change this IP to the receiver machine's IP for two machines.
+    inet_pton(AF_INET, "127.0.0.1", &receiver.sin_addr);
+
+    memset(&packet, 0, sizeof(packet));
+    packet.type = START_PACKET;
+    packet.seq = 0;
+    packet.fileSize = (uint64_t)fileSize;
+    strcpy(packet.filename, filename);
+
+    printf("\nSending file: %s (%ld bytes)\n", filename, fileSize);
+
+    if (!sendReliable(sockfd, &receiver, &packet))
+    {
+        printf("Failed to establish transfer.\n");
+        fclose(fp);
+        close(sockfd);
+        return 1;
+    }
+
+    int seq = 1;
+    size_t bytesRead;
+
+    while ((bytesRead = fread(packet.data, 1, CHUNK_SIZE, fp)) > 0)
+    {
+        packet.type = DATA_PACKET;
+        packet.seq = seq++;
+        packet.dataLen = (int)bytesRead;
+        packet.fileSize = 0;
+        packet.filename[0] = '\0';
+
+        if (!sendReliable(sockfd, &receiver, &packet))
+        {
+            printf("Transfer failed at packet %d.\n", packet.seq);
+            fclose(fp);
+            close(sockfd);
+            return 1;
+        }
+
+        printf("Sent packet %d (%zu bytes)\n",
+               packet.seq, bytesRead);
+    }
+
+    if (ferror(fp))
+    {
+        perror("File read failed");
+        fclose(fp);
+        close(sockfd);
+        return 1;
+    }
+
+    fclose(fp);
+
+    memset(&packet, 0, sizeof(packet));
+    packet.type = END_PACKET;
+    packet.seq = seq;
+
+    if (!sendReliable(sockfd, &receiver, &packet))
+    {
+        printf("Final acknowledgement not received.\n");
+        close(sockfd);
+        return 1;
+    }
+
+    printf("\nFile transferred successfully!\n");
+
+    close(sockfd);
+    return 0;
+}
 
 ## 3. Sender Code Explanation
 
