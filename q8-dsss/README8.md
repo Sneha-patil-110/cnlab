@@ -2,230 +2,237 @@
 
 ## 1. Sender Code
 
-```c
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
+#include <sys/socket.h>
+
+#define PORT 8081
+#define MAX_BITS 100
 
 int main()
 {
-    int server_socket, client_socket;
-    struct sockaddr_in server_addr;
-    socklen_t len;
+    int sock;
+    struct sockaddr_in server;
 
-    char data[100];
-    char chip[] = "10110111000";
+    char data[MAX_BITS];
+    char spread[MAX_BITS * 11 + 1];
 
-    char *spread;
+    int barker[11] = {1,0,1,1,0,1,1,1,0,0,0};
 
-    int data_len;
-    int chip_len;
-    int spread_len;
+    int i, j;
+    int bitCount;
     int k = 0;
 
-    printf("Enter data bits: ");
-    scanf("%99s", data);
+    sock = socket(AF_INET, SOCK_STREAM, 0);
 
-    data_len = strlen(data);
-    chip_len = strlen(chip);
-
-    // Required size = data bits × chip bits
-    spread_len = data_len * chip_len;
-
-    // Dynamic memory allocation
-    spread = (char *)calloc(spread_len + 1, sizeof(char));
-
-    // Check memory
-    if(spread == NULL)
+    if (sock < 0)
     {
-        printf("Memory allocation failed\n");
+        perror("Socket creation failed");
         return 1;
     }
 
-    // DSSS spreading
-    for(int i = 0; i < data_len; i++)
-    {
-        for(int j = 0; j < chip_len; j++)
-        {
-            // XOR without using ^
-            if(data[i] == chip[j])
-                spread[k] = '0';
-            else
-                spread[k] = '1';
+    printf("Socket created successfully\n");
 
-            k++;
+    memset(&server, 0, sizeof(server));
+
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    if (connect(sock, (struct sockaddr *)&server,
+                sizeof(server)) < 0)
+    {
+        perror("Connection failed");
+        close(sock);
+        return 1;
+    }
+
+    printf("Connected to server\n");
+
+    printf("Enter binary data: ");
+    scanf("%99s", data);
+
+    bitCount = strlen(data);
+
+    for (i = 0; i < bitCount; i++)
+    {
+        int bit = data[i] - '0';
+
+        for (j = 0; j < 11; j++)
+        {
+            spread[k++] = (bit ^ barker[j]) + '0';
         }
     }
 
     spread[k] = '\0';
 
-    printf("\nOriginal Data : %s", data);
-    printf("\nChip Sequence : %s", chip);
-    printf("\nSpread Signal : %s\n", spread);
+    printf("\nOriginal Data : %s\n", data);
 
-    // Create socket
-    server_socket = socket(AF_INET, SOCK_STREAM, 0);
+    printf("Spread Data   : ");
 
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(9001);
-    server_addr.sin_addr.s_addr = INADDR_ANY;
+    for (i = 0; i < k; i++)
+    {
+        printf("%c", spread[i]);
 
-    // Bind
-    bind(server_socket,
-         (struct sockaddr *)&server_addr,
-         sizeof(server_addr));
+        if ((i + 1) % 11 == 0)
+            printf(" ");
+    }
 
-    // Listen
-    listen(server_socket, 5);
+    printf("\n");
 
-    printf("\nWaiting for receiver...\n");
+    /* Send */
+    if (send(sock, spread, k + 1, 0) < 0)
+    {
+        perror("Send failed");
+        close(sock);
+        return 1;
+    }
 
-    len = sizeof(server_addr);
+    printf("Spread data sent to server\n");
 
-    // Accept
-    client_socket = accept(server_socket,
-                           (struct sockaddr *)&server_addr,
-                           &len);
-
-    // First send the length
-    send(client_socket,
-         &spread_len,
-         sizeof(spread_len),
-         0);
-
-    // Send spread signal
-    send(client_socket,
-         spread,
-         spread_len,
-         0);
-
-    printf("Spread signal sent successfully.\n");
-
-    close(client_socket);
-    close(server_socket);
-
-    free(spread);
+    close(sock);
 
     return 0;
 }
-```
 
 ## 2. Receiver Code
 
-```c
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <arpa/inet.h>
+#include <sys/socket.h>
+
+#define PORT 8081
+#define MAX_CHIPS 1101
 
 int main()
 {
-    int client_socket;
-    struct sockaddr_in server_addr;
+    int server_fd, client_fd;
+    struct sockaddr_in server, client;
+    socklen_t client_len = sizeof(client);
 
-    char chip[] = "10110111000";
+    char spread[MAX_CHIPS];
+    char recovered[MAX_CHIPS / 11 + 1];
 
-    char *spread;
-    char *data;
+    int barker[11] = {1,0,1,1,0,1,1,1,0,0,0};
 
-    int spread_len;
-    int chip_len;
-    int data_len;
-    int k = 0;
+    int i, j;
+    int bitCount = 0;
 
-    chip_len = strlen(chip);
 
-    // Create socket
-    client_socket = socket(AF_INET, SOCK_STREAM, 0);
+    server_fd = socket(AF_INET, SOCK_STREAM, 0);
 
-    server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(9001);
-    server_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-
-    // Connect
-    connect(client_socket,
-            (struct sockaddr *)&server_addr,
-            sizeof(server_addr));
-
-    // Receive spread signal length
-    recv(client_socket,
-         &spread_len,
-         sizeof(spread_len),
-         0);
-
-    // Allocate memory for spread signal
-    spread = (char *)calloc(spread_len + 1, sizeof(char));
-
-    if(spread == NULL)
+    if (server_fd < 0)
     {
-        printf("Memory allocation failed\n");
+        perror("Socket creation failed");
         return 1;
     }
 
-    // Receive spread signal
-    recv(client_socket,
-         spread,
-         spread_len,
-         0);
+    printf("Socket created successfully\n");
 
-    spread[spread_len] = '\0';
+    int opt = 1;
+    setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR,
+               &opt, sizeof(opt));
 
-    printf("\nReceived Spread Signal : %s\n", spread);
-    printf("Chip Sequence          : %s\n", chip);
 
-    // Number of original data bits
-    data_len = spread_len / chip_len;
+    memset(&server, 0, sizeof(server));
 
-    // Allocate memory for original data
-    data = (char *)calloc(data_len + 1, sizeof(char));
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = INADDR_ANY;
 
-    if(data == NULL)
+
+    if (bind(server_fd, (struct sockaddr *)&server,
+             sizeof(server)) < 0)
     {
-        printf("Memory allocation failed\n");
+        perror("Bind failed");
+        close(server_fd);
         return 1;
     }
 
-    // DSSS Despreading
-    for(int i = 0; i < spread_len; i = i + chip_len)
-    {
-        int ones = 0;
+    printf("Bind successful\n");
 
-        for(int j = 0; j < chip_len; j++)
+    /* Listen */
+    if (listen(server_fd, 5) < 0)
+    {
+        perror("Listen failed");
+        close(server_fd);
+        return 1;
+    }
+
+    printf("Waiting for client...\n");
+
+    /* Accept client */
+    client_fd = accept(server_fd,
+                       (struct sockaddr *)&client,
+                       &client_len);
+
+    if (client_fd < 0)
+    {
+        perror("Accept failed");
+        close(server_fd);
+        return 1;
+    }
+
+    printf("Client connected\n");
+
+ 
+    memset(spread, 0, sizeof(spread));
+
+    int received = recv(client_fd, spread,
+                        sizeof(spread) - 1, 0);
+
+    if (received <= 0)
+    {
+        perror("Receive failed");
+        close(client_fd);
+        close(server_fd);
+        return 1;
+    }
+
+    spread[received] = '\0';
+
+    printf("\nReceived Spread Data: ");
+
+    for (i = 0; i < received; i++)
+    {
+        printf("%c", spread[i]);
+
+        if ((i + 1) % 11 == 0)
+            printf(" ");
+    }
+
+    printf("\n");
+
+
+    for (i = 0; i + 10 < received; i += 11)
+    {
+        int result = 0;
+
+        for (j = 0; j < 11; j++)
         {
-            // XOR without using ^
-            if(spread[i + j] != chip[j])
-                ones++;
+            int chip = spread[i + j] - '0';
+            result += chip ^ barker[j];
         }
 
-        // If all 11 XOR results are 1
-        if(ones == chip_len)
-            data[k++] = '1';
-
-        // Otherwise original bit is 0
+        if (result == 11)
+            recovered[bitCount++] = '1';
         else
-            data[k++] = '0';
+            recovered[bitCount++] = '0';
     }
 
-    data[k] = '\0';
+    recovered[bitCount] = '\0';
 
-    printf("\nRecovered Data : %s\n", data);
+    printf("Recovered Data: %s\n", recovered);
 
-    close(client_socket);
-
-    free(spread);
-    free(data);
+    close(client_fd);
+    close(server_fd);
 
     return 0;
 }
-```
-
 ## 3. Sender Code Explanation
 
 1. **Header Files:** The program includes standard libraries for input/output, memory allocation, string operations, and socket communication.
