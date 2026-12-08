@@ -1,320 +1,186 @@
 # Practical: File Transfer Using TCP Socket Programming (Text, Audio and Video Files)
 
 ## 1.tcp Sender Code
-
-```c
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
-#include <dirent.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 
-#define PORT 9000
-#define SERVER_IP "127.0.0.1"
+#define PORT 8080
 #define BUFFER_SIZE 4096
-#define SOURCE_DIR "source_files"
 
-int sendAll(int sock, const void *data, size_t size)
+int sendAll(int sock, const void *buffer, size_t length)
 {
-    size_t sent = 0;
-    const char *ptr = (const char *)data;
+    size_t total = 0;
 
-    while (sent < size)
+    while (total < length)
     {
-        ssize_t n = send(sock, ptr + sent, size - sent, 0);
+        ssize_t n = send(sock, (const char *)buffer + total,
+                         length - total, 0);
 
         if (n <= 0)
-            return 0;
+            return -1;
 
-        sent += n;
+        total += n;
     }
 
-    return 1;
+    return 0;
 }
 
-uint64_t hostToNetwork64(uint64_t value)
+int recvAll(int sock, void *buffer, size_t length)
 {
-    uint32_t high = htonl((uint32_t)(value >> 32));
-    uint32_t low = htonl((uint32_t)value);
+    size_t total = 0;
 
-    return ((uint64_t)low << 32) | high;
+    while (total < length)
+    {
+        ssize_t n = recv(sock, (char *)buffer + total,
+                         length - total, 0);
+
+        if (n <= 0)
+            return -1;
+
+        total += n;
+    }
+
+    return 0;
 }
 
-int hasExtension(const char *name, const char *extension)
+int main()
 {
-    size_t nameLen = strlen(name);
-    size_t extLen = strlen(extension);
+    int sock;
+    struct sockaddr_in server;
 
-    if (nameLen < extLen)
-        return 0;
-
-    return strcmp(name + nameLen - extLen, extension) == 0;
-}
-
-int supportedFile(const char *name)
-{
-    return hasExtension(name, ".txt") ||
-           hasExtension(name, ".mp3") ||
-           hasExtension(name, ".mp4");
-}
-
-int sendFile(int sock, const char *filename)
-{
-    char path[512];
+    char filepath[500];
+    char filename[256] = {0};
     char buffer[BUFFER_SIZE];
+    unsigned char sizeBytes[8];
 
-    snprintf(path, sizeof(path), "%s/%s",
-             SOURCE_DIR, filename);
+    uint64_t fileSize;
 
-    FILE *fp = fopen(path, "rb");
+    printf("TCP FILE TRANSFER - SENDER\n");
+    printf("Enter file name: ");
+
+    if (scanf("%499s", filepath) != 1)
+        return 1;
+
+    FILE *fp = fopen(filepath, "rb");
 
     if (fp == NULL)
     {
-        printf("Cannot open file: %s\n", path);
-        return 0;
+        perror("File not found");
+        return 1;
     }
 
-    // Determine file size
-    if (fseek(fp, 0, SEEK_END) != 0)
-    {
-        fclose(fp);
-        return 0;
-    }
+    char *baseName = strrchr(filepath, '/');
+    baseName = (baseName == NULL) ? filepath : baseName + 1;
 
-    long length = ftell(fp);
-
-    if (length < 0 || fseek(fp, 0, SEEK_SET) != 0)
-    {
-        fclose(fp);
-        return 0;
-    }
-
-    size_t nameLength = strlen(filename);
-
-    if (nameLength == 0 || nameLength > 255)
+    if (strlen(baseName) == 0 ||
+        strlen(baseName) >= sizeof(filename))
     {
         printf("Invalid filename.\n");
         fclose(fp);
-        return 0;
+        return 1;
     }
 
-    uint16_t netNameLength = htons((uint16_t)nameLength);
-    uint64_t netFileSize = hostToNetwork64((uint64_t)length);
+    strcpy(filename, baseName);
 
-    // Send filename length, file size and filename
-    if (!sendAll(sock, &netNameLength, sizeof(netNameLength)) ||
-        !sendAll(sock, &netFileSize, sizeof(netFileSize)) ||
-        !sendAll(sock, filename, nameLength))
+    fseek(fp, 0, SEEK_END);
+    long fileLength = ftell(fp);
+    rewind(fp);
+
+    if (fileLength < 0)
     {
-        printf("Failed to send file information.\n");
+        printf("Unable to read file size.\n");
         fclose(fp);
-        return 0;
+        return 1;
     }
 
-    // Send file contents in chunks
-    size_t bytesRead;
+    fileSize = (uint64_t)fileLength;
 
-    while ((bytesRead = fread(buffer, 1, sizeof(buffer), fp)) > 0)
-    {
-        if (!sendAll(sock, buffer, bytesRead))
-        {
-            printf("File transfer failed.\n");
-            fclose(fp);
-            return 0;
-        }
-    }
-
-    if (ferror(fp))
-    {
-        printf("Error reading file.\n");
-        fclose(fp);
-        return 0;
-    }
-
-    fclose(fp);
-
-    printf("Sent: %s (%ld bytes)\n", filename, length);
-
-    return 1;
-}
-
-int main(void)
-{
-    int sock;
-    struct sockaddr_in serverAddress;
-    int choice;
-    char filename[256];
-    char fullPath[512];
-    char extension[5] = "";
-    int success = 1;
-
-    mkdir(SOURCE_DIR, 0777);
+    for (int i = 0; i < 8; i++)
+        sizeBytes[7 - i] = (fileSize >> (i * 8)) & 255;
 
     sock = socket(AF_INET, SOCK_STREAM, 0);
 
     if (sock < 0)
     {
         perror("Socket creation failed");
+        fclose(fp);
         return 1;
     }
 
-    memset(&serverAddress, 0, sizeof(serverAddress));
-    serverAddress.sin_family = AF_INET;
-    serverAddress.sin_port = htons(PORT);
+    memset(&server, 0, sizeof(server));
 
-    if (inet_pton(AF_INET, SERVER_IP,
-                  &serverAddress.sin_addr) != 1)
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    if (connect(sock, (struct sockaddr *)&server,
+                sizeof(server)) < 0)
     {
-        printf("Invalid server IP address.\n");
+        perror("Connection failed");
+        fclose(fp);
         close(sock);
         return 1;
     }
 
-    printf("1. Send a TXT file\n");
-    printf("2. Send an MP3 file\n");
-    printf("3. Send an MP4 file\n");
-    printf("4. Send ALL supported files\n");
-    printf("Enter your choice: ");
+    printf("Connected to server!\n");
 
-    if (scanf("%d", &choice) != 1)
+    if (sendAll(sock, filename, 256) < 0 ||
+        sendAll(sock, sizeBytes, 8) < 0)
     {
-        printf("Invalid choice.\n");
+        printf("Failed to send file information.\n");
+        fclose(fp);
         close(sock);
         return 1;
     }
 
-    switch (choice)
+    size_t n;
+    int failed = 0;
+
+    while ((n = fread(buffer, 1, BUFFER_SIZE, fp)) > 0)
     {
-        case 1:
-            strcpy(extension, ".txt");
+        if (sendAll(sock, buffer, n) < 0)
+        {
+            failed = 1;
             break;
-
-        case 2:
-            strcpy(extension, ".mp3");
-            break;
-
-        case 3:
-            strcpy(extension, ".mp4");
-            break;
-
-        case 4:
-            break;
-
-        default:
-            printf("Invalid choice.\n");
-            close(sock);
-            return 1;
+        }
     }
 
-    // Connect to receiver
-    if (connect(sock, (struct sockaddr *)&serverAddress,
-                sizeof(serverAddress)) < 0)
+    if (ferror(fp))
+        failed = 1;
+
+    fclose(fp);
+
+    if (failed)
     {
-        perror("Connection failed. Start the receiver first");
+        printf("File sending failed.\n");
         close(sock);
         return 1;
     }
 
-    if (choice >= 1 && choice <= 3)
+    char ack[2];
+
+    if (recvAll(sock, ack, 2) == 0 &&
+        memcmp(ack, "OK", 2) == 0)
     {
-        printf("Files must be inside '%s'.\n", SOURCE_DIR);
-        printf("Enter filename (including extension): ");
-
-        if (scanf("%255s", filename) != 1)
-        {
-            close(sock);
-            return 1;
-        }
-
-        if (strchr(filename, '/') != NULL ||
-            strchr(filename, '\\') != NULL ||
-            !hasExtension(filename, extension))
-        {
-            printf("Invalid filename or file type.\n");
-            close(sock);
-            return 1;
-        }
-
-        snprintf(fullPath, sizeof(fullPath), "%s/%s",
-                 SOURCE_DIR, filename);
-
-        FILE *check = fopen(fullPath, "rb");
-
-        if (check == NULL)
-        {
-            printf("File not found: %s\n", fullPath);
-            close(sock);
-            return 1;
-        }
-
-        fclose(check);
-
-        success = sendFile(sock, filename);
+        printf("File sent successfully!\n");
+        printf("File Name : %s\n", filename);
+        printf("File Size : %llu bytes\n",
+               (unsigned long long)fileSize);
     }
     else
     {
-        DIR *dir = opendir(SOURCE_DIR);
-
-        if (dir == NULL)
-        {
-            perror("Cannot open source folder");
-            close(sock);
-            return 1;
-        }
-
-        struct dirent *entry;
-        int count = 0;
-
-        while ((entry = readdir(dir)) != NULL)
-        {
-            if (!supportedFile(entry->d_name))
-                continue;
-
-            snprintf(fullPath, sizeof(fullPath), "%s/%s",
-                     SOURCE_DIR, entry->d_name);
-
-            // Skip subdirectories and other non-regular files
-            struct stat fileInfo;
-
-            if (stat(fullPath, &fileInfo) != 0 ||
-                !S_ISREG(fileInfo.st_mode))
-                continue;
-
-            if (!sendFile(sock, entry->d_name))
-            {
-                success = 0;
-                break;
-            }
-
-            count++;
-        }
-
-        closedir(dir);
-
-        printf("Total files sent: %d\n", count);
+        printf("Server did not confirm file reception.\n");
     }
-
-    // Send end-of-transfer marker if transfer succeeded
-    if (success)
-    {
-        uint16_t endMarker = 0;
-        success = sendAll(sock, &endMarker, sizeof(endMarker));
-    }
-
-    if (success)
-        printf("Transfer completed.\n");
-    else
-        printf("Transfer did not complete successfully.\n");
 
     close(sock);
 
-    return success ? 0 : 1;
+    return 0;
 }
-```
 
 ## 2.tcp Receiver Code
 
@@ -326,190 +192,180 @@ int main(void)
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 
-#define PORT 9000
+#define PORT 8080
 #define BUFFER_SIZE 4096
-#define SAVE_DIR "received_files"
 
-int receiveAll(int sock, void *data, size_t size)
+int recvAll(int sock, void *buffer, size_t length)
 {
-    size_t received = 0;
-    char *ptr = (char *)data;
+    size_t total = 0;
 
-    while (received < size)
+    while (total < length)
     {
-        ssize_t n = recv(sock, ptr + received,
-                         size - received, 0);
+        ssize_t n = recv(sock, (char *)buffer + total,
+                         length - total, 0);
 
         if (n <= 0)
-            return 0;
+            return -1;
 
-        received += n;
+        total += n;
     }
 
-    return 1;
+    return 0;
 }
 
-uint64_t networkToHost64(uint64_t value)
+int main()
 {
-    uint32_t high = ntohl((uint32_t)(value >> 32));
-    uint32_t low = ntohl((uint32_t)value);
-
-    return ((uint64_t)low << 32) | high;
-}
-
-int main(void)
-{
-    int serverSocket, clientSocket;
-    struct sockaddr_in serverAddress;
-    uint16_t nameLength;
-    uint64_t fileSize;
+    int serverSock, clientSock;
+    struct sockaddr_in server;
     char filename[256];
-    char path[512];
     char buffer[BUFFER_SIZE];
+    unsigned char sizeBytes[8];
+    uint64_t fileSize = 0;
 
-    mkdir(SAVE_DIR, 0777);
+    serverSock = socket(AF_INET, SOCK_STREAM, 0);
 
-    serverSocket = socket(AF_INET, SOCK_STREAM, 0);
-
-    if (serverSocket < 0)
+    if (serverSock < 0)
     {
         perror("Socket creation failed");
         return 1;
     }
 
     int opt = 1;
-    setsockopt(serverSocket, SOL_SOCKET, SO_REUSEADDR,
+    setsockopt(serverSock, SOL_SOCKET, SO_REUSEADDR,
                &opt, sizeof(opt));
 
-    memset(&serverAddress, 0, sizeof(serverAddress));
-    serverAddress.sin_family = AF_INET;
-    serverAddress.sin_addr.s_addr = INADDR_ANY;
-    serverAddress.sin_port = htons(PORT);
+    memset(&server, 0, sizeof(server));
 
-    if (bind(serverSocket, (struct sockaddr *)&serverAddress,
-             sizeof(serverAddress)) < 0)
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = INADDR_ANY;
+
+    if (bind(serverSock, (struct sockaddr *)&server,
+             sizeof(server)) < 0)
     {
         perror("Bind failed");
-        close(serverSocket);
+        close(serverSock);
         return 1;
     }
 
-    if (listen(serverSocket, 5) < 0)
+    if (listen(serverSock, 5) < 0)
     {
         perror("Listen failed");
-        close(serverSocket);
+        close(serverSock);
         return 1;
     }
 
-    printf("Receiver is waiting on port %d...\n", PORT);
-
-    clientSocket = accept(serverSocket, NULL, NULL);
-
-    if (clientSocket < 0)
-    {
-        perror("Accept failed");
-        close(serverSocket);
-        return 1;
-    }
-
-    printf("Transmitter connected!\n");
+    printf("TCP FILE RECEIVER\n");
+    printf("Server waiting on port %d...\n", PORT);
 
     while (1)
     {
-        if (!receiveAll(clientSocket, &nameLength,
-                        sizeof(nameLength)))
-            break;
+        clientSock = accept(serverSock, NULL, NULL);
 
-        nameLength = ntohs(nameLength);
-
-        // A zero-length filename signals the end
-        if (nameLength == 0)
+        if (clientSock < 0)
         {
-            printf("All transfers completed.\n");
-            break;
+            perror("Accept failed");
+            continue;
         }
 
-        if (nameLength >= sizeof(filename))
+        printf("\nClient connected!\n");
+
+        if (recvAll(clientSock, filename, 256) < 0 ||
+            recvAll(clientSock, sizeBytes, 8) < 0)
         {
-            printf("Invalid filename length.\n");
-            break;
+            printf("Failed to receive file information.\n");
+            close(clientSock);
+            continue;
         }
 
-        if (!receiveAll(clientSocket, &fileSize,
-                        sizeof(fileSize)))
-            break;
+        filename[255] = '\0';
 
-        fileSize = networkToHost64(fileSize);
-
-        if (!receiveAll(clientSocket, filename, nameLength))
-            break;
-
-        filename[nameLength] = '\0';
-
-        // Reject unsafe filenames
-        if (strchr(filename, '/') != NULL ||
-            strchr(filename, '\\') != NULL ||
-            strcmp(filename, ".") == 0 ||
-            strcmp(filename, "..") == 0)
+        if (filename[0] == '\0' ||
+            strchr(filename, '/') ||
+            strchr(filename, '\\'))
         {
-            printf("Unsafe filename received.\n");
-            break;
+            printf("Invalid filename.\n");
+            close(clientSock);
+            continue;
         }
 
-        snprintf(path, sizeof(path), "%s/%s",
-                 SAVE_DIR, filename);
+        for (int i = 0; i < 8; i++)
+            fileSize = (fileSize << 8) | sizeBytes[i];
 
-        FILE *fp = fopen(path, "wb");
+        if (fileSize > 1000000000ULL)
+        {
+            printf("File too large.\n");
+            close(clientSock);
+            continue;
+        }
+
+        char outputName[300];
+
+        snprintf(outputName, sizeof(outputName),
+                 "received_%s", filename);
+
+        FILE *fp = fopen(outputName, "wb");
 
         if (fp == NULL)
         {
-            perror("Cannot create destination file");
-            break;
+            perror("File creation failed");
+            close(clientSock);
+            continue;
         }
 
-        uint64_t remaining = fileSize;
+        uint64_t received = 0;
         int failed = 0;
 
-        while (remaining > 0)
+        while (received < fileSize)
         {
-            size_t chunk = remaining > BUFFER_SIZE
-                         ? BUFFER_SIZE : (size_t)remaining;
+            size_t chunk = (fileSize - received > BUFFER_SIZE)
+                           ? BUFFER_SIZE
+                           : (size_t)(fileSize - received);
 
-            if (!receiveAll(clientSocket, buffer, chunk))
+            ssize_t n = recv(clientSock, buffer, chunk, 0);
+
+            if (n <= 0)
             {
                 failed = 1;
                 break;
             }
 
-            if (fwrite(buffer, 1, chunk, fp) != chunk)
+            if (fwrite(buffer, 1, n, fp) != (size_t)n)
             {
                 failed = 1;
                 break;
             }
 
-            remaining -= chunk;
+            received += n;
         }
 
         fclose(fp);
 
         if (failed)
         {
-            remove(path);
-            printf("Transfer failed for %s.\n", filename);
-            break;
+            printf("File transfer failed.\n");
+            remove(outputName);
+        }
+        else
+        {
+            printf("File received successfully!\n");
+            printf("File Name : %s\n", outputName);
+            printf("File Size : %llu bytes\n",
+                   (unsigned long long)fileSize);
+
+            if (send(clientSock, "OK", 2, 0) != 2)
+                printf("Acknowledgement failed.\n");
         }
 
-        printf("Received: %s (%llu bytes)\n",
-               filename, (unsigned long long)fileSize);
+        close(clientSock);
+        printf("Waiting for next file...\n");
     }
 
-    close(clientSocket);
-    close(serverSocket);
-
+    close(serverSock);
     return 0;
 }
+
 ```
 ## udp reciver
 #include "file_transfer.h"
