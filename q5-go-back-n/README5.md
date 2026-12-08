@@ -2,195 +2,325 @@
 
 ## 1. Sender Code
 
-```c
+
 #include <stdio.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+#define PORT 8080
 
 int main()
 {
-    int n, windowSize;
-    int base = 1, nextFrame = 1;
+    int sock;
+    int packets, window, lost_packet;
+    int packet, ack;
+    int i, j, first_lost;
+    int total_transmissions = 0;
 
-    float Tt, Tp;
-    float sendTime[100], ackTime[100];
-    float nextSendTime = 0, currentTime;
+    float TT, TP, current_time = 0.0;
+    float sent_time[101], ack_sent, ack_received;
+    float last_ack_time, timer_start, timer_expiry;
+    float timeout;
 
-    printf("Enter number of frames: ");
-    scanf("%d", &n);
+    struct sockaddr_in server;
 
-    printf("Enter sender window size: ");
-    scanf("%d", &windowSize);
+    sock = socket(AF_INET, SOCK_STREAM, 0);
 
-    printf("Enter transmission time (Tt): ");
-    scanf("%f", &Tt);
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = inet_addr("127.0.0.1");
 
-    printf("Enter propagation time (Tp): ");
-    scanf("%f", &Tp);
+    connect(sock, (struct sockaddr *)&server, sizeof(server));
 
-    if (n <= 0 || n > 100 || windowSize <= 0 ||
-        Tt <= 0 || Tp < 0)
+    printf("Connected to server.\n");
+
+    printf("Enter Transmission Time (TT): ");
+    scanf("%f", &TT);
+
+    printf("Enter Propagation Time (TP): ");
+    scanf("%f", &TP);
+
+    printf("Enter total packets: ");
+    scanf("%d", &packets);
+
+    printf("Enter window size: ");
+    scanf("%d", &window);
+
+    printf("Enter packet number to simulate loss (0 for no loss): ");
+    scanf("%d", &lost_packet);
+
+    if (TT <= 0 || TP < 0 || packets <= 0 ||
+        packets > 100 || window <= 0 || window > packets ||
+        lost_packet < 0 || lost_packet > packets)
     {
         printf("Invalid input!\n");
+        close(sock);
         return 1;
     }
 
-    printf("\n--- SENDER SIDE SIMULATION ---\n");
+    send(sock, &window, sizeof(window), 0);
 
-    while (base <= n)
+    // Simplified retransmission timeout.
+    // It is longer than the expected ACK round-trip time.
+    timeout = 2 * TP + 2 * TT + TT;
+
+    printf("\nGO-BACK-N SLIDING WINDOW PROTOCOL\n");
+    printf("TT = %.2f\n", TT);
+    printf("TP = %.2f\n", TP);
+    printf("Window Size = %d\n", window);
+    printf("Timeout = %.2f\n", timeout);
+
+    for (i = 1; i <= packets; i += window)
     {
-        if (nextFrame <= n &&
-            nextFrame < base + windowSize)
+        int start = i;
+        int end = i + window - 1;
+
+        if (end > packets)
+            end = packets;
+
+        first_lost = 0;
+        last_ack_time = current_time;
+
+        printf("\n================================\n");
+        printf("Sender Window: %d to %d\n", start, end);
+        printf("================================\n");
+
+        // Transmit the complete window.
+        for (j = start; j <= end; j++)
         {
-            currentTime = nextSendTime;
+            int is_lost = (j == lost_packet);
 
-            sendTime[nextFrame] = currentTime;
-            ackTime[nextFrame] = currentTime + Tt + 2 * Tp;
+            packet = j;
+            sent_time[j] = current_time;
 
-            printf("\nTime: %.2f\n", currentTime);
-            printf("Sender Window: ");
+            printf("\nPacket %d sent at: %.2f\n",
+                   packet, sent_time[j]);
 
-            for (int i = base;
-                 i < base + windowSize && i <= n; i++)
+            printf("Packet %d expected to arrive at: %.2f\n",
+                   packet, sent_time[j] + TT + TP);
+
+            send(sock, &packet, sizeof(packet), 0);
+            send(sock, &is_lost, sizeof(is_lost), 0);
+
+            total_transmissions++;
+            current_time += TT;
+        }
+
+        // Receive one status response for each transmitted packet.
+        for (j = start; j <= end; j++)
+        {
+            recv(sock, &ack, sizeof(ack), 0);
+
+            if (ack == -1)
             {
-                printf("[%d] ", i);
+                printf("\nPacket %d LOST. No ACK received.\n", j);
+
+                if (first_lost == 0)
+                    first_lost = j;
+            }
+            else
+            {
+                ack_sent = sent_time[j] + 2 * TT + TP;
+                ack_received = ack_sent + TP;
+
+                if (ack == j)
+                {
+                    printf("\nACK %d sent at: %.2f\n",
+                           ack, ack_sent);
+
+                    printf("ACK %d received at: %.2f\n",
+                           ack, ack_received);
+                }
+                else
+                {
+                    printf("\nPacket %d not acknowledged.\n", j);
+
+                    printf("Duplicate ACK %d sent at: %.2f\n",
+                           ack, ack_sent);
+
+                    printf("Duplicate ACK %d received at: %.2f\n",
+                           ack, ack_received);
+
+                    if (first_lost == 0)
+                        first_lost = j;
+                }
+
+                if (ack_received > last_ack_time)
+                    last_ack_time = ack_received;
+            }
+        }
+
+        if (first_lost != 0)
+        {
+            // Timer starts after transmission of oldest
+            // unacknowledged packet is complete.
+            timer_start = sent_time[first_lost] + TT;
+            timer_expiry = timer_start + timeout;
+
+            printf("\nTimer started for Packet %d at: %.2f\n",
+                   first_lost, timer_start);
+
+            printf("Timer expires at: %.2f\n", timer_expiry);
+
+            // Wait until timeout. Duplicate ACKs do not
+            // acknowledge the missing packet.
+            current_time = timer_expiry;
+
+            printf("\nTimer expired at: %.2f\n", current_time);
+
+            printf("\nGO-BACK-N RETRANSMISSION\n");
+
+            // Retransmit the lost packet and all following
+            // unacknowledged packets in this window.
+            for (j = first_lost; j <= end; j++)
+            {
+                int no_error = 0;
+
+                packet = j;
+                sent_time[j] = current_time;
+
+                printf("\nPacket %d retransmitted at: %.2f\n",
+                       packet, sent_time[j]);
+
+                printf("Packet %d expected to arrive at: %.2f\n",
+                       packet, sent_time[j] + TT + TP);
+
+                send(sock, &packet, sizeof(packet), 0);
+                send(sock, &no_error, sizeof(no_error), 0);
+
+                total_transmissions++;
+                current_time += TT;
             }
 
-            printf("\nFrame %d transmitted.\n", nextFrame);
-
-            if (nextFrame == base)
+            // Receive ACKs for retransmitted packets.
+            for (j = first_lost; j <= end; j++)
             {
-                printf("Timer started for Frame %d.\n", base);
-                printf("Timer expiry time: %.2f\n", ackTime[base]);
+                recv(sock, &ack, sizeof(ack), 0);
+
+                ack_sent = sent_time[j] + 2 * TT + TP;
+                ack_received = ack_sent + TP;
+
+                printf("\nACK %d sent at: %.2f\n",
+                       ack, ack_sent);
+
+                printf("ACK %d received at: %.2f\n",
+                       ack, ack_received);
             }
 
-            nextSendTime += Tt;
-            nextFrame++;
+            current_time = ack_received;
         }
         else
         {
-            currentTime = ackTime[base];
-
-            printf("\nTime: %.2f\n", currentTime);
-            printf("ACK %d received.\n", base);
-            printf("Timer stopped for Frame %d.\n", base);
-
-            base++;
-
-            if (base <= n)
-            {
-                printf("Sender window slides forward.\n");
-                printf("New Sender Window: ");
-
-                for (int i = base;
-                     i < base + windowSize && i <= n; i++)
-                {
-                    printf("[%d] ", i);
-                }
-
-                printf("\n");
-
-                printf("Timer started for Frame %d.\n", base);
-                printf("Timer expiry time: %.2f\n", ackTime[base]);
-            }
-
-            if (nextSendTime < currentTime)
-                nextSendTime = currentTime;
+            current_time = last_ack_time;
         }
+
+        printf("\nWindow %d to %d completed.\n", start, end);
     }
 
-    printf("\nTotal Sender Time: %.2f\n", ackTime[n]);
+    packet = -1;
+    send(sock, &packet, sizeof(packet), 0);
 
-    printf("\nAll frames acknowledged successfully.\n");
+    printf("\n================================\n");
+    printf("Total Transmissions = %d\n", total_transmissions);
+    printf("Total Retransmissions = %d\n",
+           total_transmissions - packets);
+    printf("Total Time = %.2f\n", current_time);
+    printf("All packets transmitted successfully.\n");
+
+    close(sock);
 
     return 0;
 }
-```
 
 ## 2. Receiver Code
 
-```c
 #include <stdio.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+
+#define PORT 8080
 
 int main()
 {
-    int n, windowSize;
-    int base = 1, nextFrame = 1;
+    int server_fd, client_fd;
+    int packet, window, lost;
+    int ack;
+    int expected = 1;
 
-    float Tt, Tp;
-    float sendTime[100], receiveTime[100];
-    float ackTime[100];
-    float nextSendTime = 0, currentTime;
+    struct sockaddr_in server, client;
+    socklen_t len = sizeof(client);
 
-    printf("Enter number of frames: ");
-    scanf("%d", &n);
+    server_fd = socket(AF_INET, SOCK_STREAM, 0);
 
-    printf("Enter sender window size: ");
-    scanf("%d", &windowSize);
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr = INADDR_ANY;
 
-    printf("Enter transmission time (Tt): ");
-    scanf("%f", &Tt);
+    bind(server_fd, (struct sockaddr *)&server, sizeof(server));
 
-    printf("Enter propagation time (Tp): ");
-    scanf("%f", &Tp);
+    listen(server_fd, 1);
 
-    if (n <= 0 || n > 100 || windowSize <= 0 ||
-        Tt <= 0 || Tp < 0)
+    printf("Server waiting for connection...\n");
+
+    client_fd = accept(server_fd,
+                       (struct sockaddr *)&client,
+                       &len);
+
+    printf("Client connected.\n");
+
+    recv(client_fd, &window, sizeof(window), 0);
+
+    printf("Window Size = %d\n", window);
+
+    while (1)
     {
-        printf("Invalid input!\n");
-        return 1;
-    }
+        recv(client_fd, &packet, sizeof(packet), 0);
 
-    // Calculate the sender's transmission schedule
-    while (base <= n)
-    {
-        if (nextFrame <= n &&
-            nextFrame < base + windowSize)
+        if (packet == -1)
+            break;
+
+        recv(client_fd, &lost, sizeof(lost), 0);
+
+        if (lost == 1)
         {
-            sendTime[nextFrame] = nextSendTime;
+            printf("\nReceiver: Packet %d LOST\n", packet);
 
-            receiveTime[nextFrame] =
-                nextSendTime + Tt + Tp;
+            // No ACK is generated for a lost packet.
+            ack = -1;
+        }
+        else if (packet == expected)
+        {
+            printf("\nReceiver: Packet %d received\n", packet);
+            printf("Receiver: Packet %d accepted\n", packet);
 
-            ackTime[nextFrame] =
-                nextSendTime + Tt + 2 * Tp;
+            ack = packet;
+            expected++;
 
-            nextSendTime += Tt;
-            nextFrame++;
+            printf("Receiver: ACK %d sent\n", ack);
         }
         else
         {
-            currentTime = ackTime[base];
+            printf("\nReceiver: Packet %d received out of order\n",
+                   packet);
 
-            base++;
+            printf("Receiver: Packet %d discarded\n", packet);
 
-            if (nextSendTime < currentTime)
-                nextSendTime = currentTime;
+            // Cumulative ACK for the last correctly received packet.
+            ack = expected - 1;
+
+            printf("Receiver: Duplicate ACK %d sent\n", ack);
         }
+
+        send(client_fd, &ack, sizeof(ack), 0);
     }
 
-    printf("\n--- RECEIVER SIDE SIMULATION ---\n");
+    printf("\nAll packets received successfully.\n");
 
-    for (int i = 1; i <= n; i++)
-    {
-        printf("\nTime: %.2f\n", receiveTime[i]);
-
-        printf("Receiver Window: [%d]\n", i);
-
-        printf("Frame %d received successfully.\n", i);
-
-        printf("ACK %d sent.\n", i);
-
-        printf("ACK will reach sender at: %.2f\n",
-               ackTime[i]);
-    }
-
-    printf("\nTotal Receiver Time: %.2f\n",
-           receiveTime[n]);
-
-    printf("\nAll frames received successfully.\n");
+    close(client_fd);
+    close(server_fd);
 
     return 0;
 }
-```
 
 ## 3. Sender Code Explanation
 
