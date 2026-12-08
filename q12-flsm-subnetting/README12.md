@@ -2,128 +2,703 @@
 
 ## 1. Program Code
 
-```c
+## client side
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
 
-unsigned int ipToInt(char ip[])
+#define PORT 8080
+
+int main()
 {
-    unsigned int a, b, c, d;
+    int sock;
+    struct sockaddr_in server;
 
-    sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d);
+    char ip[50];
+    char searchIP[50];
 
-    return (a << 24) | (b << 16) | (c << 8) | d;
-}
+    char result[5000];
+    char searchResult[1000];
+    char ready[20];
 
-void intToIP(unsigned int ip, char str[])
-{
-    sprintf(str, "%u.%u.%u.%u",
-            (ip >> 24) & 255,
-            (ip >> 16) & 255,
-            (ip >> 8) & 255,
-            ip & 255);
-}
+    int subnets;
 
-void displaySubnet(unsigned int network, int prefix)
-{
-    unsigned int mask, broadcast;
-    char netIP[20], maskIP[20];
-    char firstIP[20], lastIP[20], broadIP[20];
+    sock = socket(AF_INET, SOCK_STREAM, 0);
 
-    if (prefix == 0)
-        mask = 0;
-    else
-        mask = 0xFFFFFFFFU << (32 - prefix);
-
-    broadcast = network | ~mask;
-
-    intToIP(network, netIP);
-    intToIP(mask, maskIP);
-    intToIP(broadcast, broadIP);
-
-    printf("Network Address: %s/%d\n", netIP, prefix);
-    printf("Subnet Mask: %s\n", maskIP);
-
-    if (prefix <= 30)
+    if (sock < 0)
     {
-        intToIP(network + 1, firstIP);
-        intToIP(broadcast - 1, lastIP);
-
-        printf("Usable Host Range: %s - %s\n",
-               firstIP, lastIP);
-    }
-    else
-    {
-        printf("No conventional usable host range\n");
+        perror("Socket creation failed");
+        exit(1);
     }
 
-    printf("Broadcast Address: %s\n", broadIP);
+    server.sin_family = AF_INET;
+    server.sin_port = htons(PORT);
+    server.sin_addr.s_addr =
+        inet_addr("127.0.0.1");
+
+    if (connect(sock,
+                (struct sockaddr *)&server,
+                sizeof(server)) < 0)
+    {
+        perror("Connection failed");
+        close(sock);
+        exit(1);
+    }
+
+    printf("=====================================\n");
+    printf("          SUBNETTING CLIENT\n");
+    printf("=====================================\n");
+
+    printf("Connected to server.\n\n");
+
+    printf("Enter IP address: ");
+    scanf("%49s", ip);
+
+    printf("Enter number of subnets: ");
+    scanf("%d", &subnets);
+
+    if (subnets <= 0)
+    {
+        printf("Invalid number of subnets.\n");
+        close(sock);
+        return 1;
+    }
+
+    send(sock,
+         ip,
+         sizeof(ip),
+         0);
+
+    send(sock,
+         &subnets,
+         sizeof(subnets),
+         0);
+
+    printf("\nData sent to server.\n");
+
+    memset(result, 0, sizeof(result));
+
+    recv(sock,
+         result,
+         sizeof(result),
+         0);
+
+    printf("%s\n", result);
+
+    strcpy(ready, "READY");
+
+    send(sock,
+         ready,
+         sizeof(ready),
+         0);
+
+
+    printf("\nEnter IP address to find its subnet: ");
+    scanf("%49s", searchIP);
+
+
+    send(sock,
+         searchIP,
+         sizeof(searchIP),
+         0);
+
+    memset(searchResult, 0, sizeof(searchResult));
+
+    recv(sock,
+         searchResult,
+         sizeof(searchResult),
+         0);
+
+    printf("\n%s\n", searchResult);
+
+    close(sock);
+
+    return 0;
+}
+## server side
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <stdint.h>
+
+#define PORT 8080
+
+
+uint32_t ipToNumber(int a, int b, int c, int d)
+{
+    return ((uint32_t)a << 24) |
+           ((uint32_t)b << 16) |
+           ((uint32_t)c << 8) |
+           (uint32_t)d;
+}
+
+
+void numberToIP(uint32_t ip, char *str)
+{
+    int a, b, c, d;
+
+    a = (ip >> 24) & 255;
+    b = (ip >> 16) & 255;
+    c = (ip >> 8) & 255;
+    d = ip & 255;
+
+    sprintf(str,
+            "%d.%d.%d.%d",
+            a, b, c, d);
 }
 
 int main()
 {
-    int prefix, n, i;
-    int borrowed = 0;
-    int newPrefix;
+    int server_fd, client_fd;
 
-    unsigned int network, mask;
-    unsigned int current, blockSize;
+    struct sockaddr_in server;
+    struct sockaddr_in client;
 
-    char ip[20];
+    socklen_t addrlen =
+        sizeof(client);
 
-    printf("Enter Network IP Address: ");
-    scanf("%19s", ip);
+    char ip[50];
+    char searchIP[50];
 
-    printf("Enter CIDR Prefix (e.g. 24 for /24): ");
-    scanf("%d", &prefix);
+    char result[5000];
+    char searchResult[1000];
 
-    if (prefix < 1 || prefix > 30)
+    char ready[20];
+
+    int subnets;
+
+
+    server_fd = socket(AF_INET,
+                       SOCK_STREAM,
+                       0);
+
+    if (server_fd < 0)
     {
-        printf("Enter a CIDR prefix between 1 and 30.\n");
-        return 1;
+        perror("Socket creation failed");
+        exit(1);
     }
 
-    network = ipToInt(ip);
+    int opt = 1;
 
-    mask = 0xFFFFFFFFU << (32 - prefix);
+    setsockopt(server_fd,
+               SOL_SOCKET,
+               SO_REUSEADDR,
+               &opt,
+               sizeof(opt));
 
-    network = network & mask;
+    server.sin_family = AF_INET;
+    server.sin_addr.s_addr = INADDR_ANY;
+    server.sin_port = htons(PORT);
 
-    printf("Enter Number of Subnets: ");
-    scanf("%d", &n);
-
-    if (n < 1 || n > 100)
+    if (bind(server_fd,
+             (struct sockaddr *)&server,
+             sizeof(server)) < 0)
     {
-        printf("Invalid number of subnets.\n");
-        return 1;
+        perror("Bind failed");
+        close(server_fd);
+        exit(1);
     }
 
-    while ((1U << borrowed) < (unsigned int)n)
-        borrowed++;
 
-    newPrefix = prefix + borrowed;
+    listen(server_fd, 5);
 
-    if (newPrefix > 30)
+    printf("=====================================\n");
+    printf("         SUBNETTING SERVER\n");
+    printf("=====================================\n");
+
+    printf("Waiting for client...\n");
+
+
+    client_fd = accept(server_fd,
+                       (struct sockaddr *)&client,
+                       &addrlen);
+
+    if (client_fd < 0)
     {
-        printf("Too many subnets for usable host allocation.\n");
-        return 1;
+        perror("Accept failed");
+        close(server_fd);
+        exit(1);
     }
 
-    blockSize = 1U << (32 - newPrefix);
-    current = network;
+    printf("Client connected.\n");
 
-    for (i = 0; i < n; i++)
+
+    memset(ip, 0, sizeof(ip));
+
+    recv(client_fd,
+         ip,
+         sizeof(ip),
+         0);
+
+
+    recv(client_fd,
+         &subnets,
+         sizeof(subnets),
+         0);
+
+    printf("IP received: %s\n", ip);
+    printf("Number of subnets: %d\n", subnets);
+
+
+    if (subnets <= 0)
     {
-        printf("\n--- Subnet %d ---\n", i + 1);
+        strcpy(result,
+               "Invalid number of subnets.");
 
-        displaySubnet(current, newPrefix);
+        send(client_fd,
+             result,
+             sizeof(result),
+             0);
 
-        current += blockSize;
+        close(client_fd);
+        close(server_fd);
+
+        return 0;
     }
+
+
+    int a, b, c, d;
+
+    if (sscanf(ip,
+               "%d.%d.%d.%d",
+               &a, &b, &c, &d) != 4)
+    {
+        strcpy(result,
+               "Invalid IP address.");
+
+        send(client_fd,
+             result,
+             sizeof(result),
+             0);
+
+        close(client_fd);
+        close(server_fd);
+
+        return 0;
+    }
+
+
+    if (a < 0 || a > 255 ||
+        b < 0 || b > 255 ||
+        c < 0 || c > 255 ||
+        d < 0 || d > 255)
+    {
+        strcpy(result,
+               "Invalid IP address.");
+
+        send(client_fd,
+             result,
+             sizeof(result),
+             0);
+
+        close(client_fd);
+        close(server_fd);
+
+        return 0;
+    }
+
+
+    char className;
+    int networkBits;
+    int hostBits;
+
+    if (a >= 1 && a <= 126)
+    {
+        className = 'A';
+        networkBits = 8;
+        hostBits = 24;
+    }
+    else if (a >= 128 && a <= 191)
+    {
+        className = 'B';
+        networkBits = 16;
+        hostBits = 16;
+    }
+    else if (a >= 192 && a <= 223)
+    {
+        className = 'C';
+        networkBits = 24;
+        hostBits = 8;
+    }
+    else
+    {
+        strcpy(result,
+               "Only Class A, B and C addresses are supported.");
+
+        send(client_fd,
+             result,
+             sizeof(result),
+             0);
+
+        close(client_fd);
+        close(server_fd);
+
+        return 0;
+    }
+
+    int borrowedBits = 0;
+    int totalSubnets = 1;
+
+    while (totalSubnets < subnets)
+    {
+        totalSubnets =
+            totalSubnets * 2;
+
+        borrowedBits++;
+    }
+
+
+    if (borrowedBits >= hostBits)
+    {
+        strcpy(result,
+               "Number of subnets is too large.");
+
+        send(client_fd,
+             result,
+             sizeof(result),
+             0);
+
+        close(client_fd);
+        close(server_fd);
+
+        return 0;
+    }
+
+
+    int newPrefix =
+        networkBits + borrowedBits;
+
+
+    int remainingHostBits =
+        hostBits - borrowedBits;
+
+
+    uint32_t subnetSize = 1;
+
+    for (int i = 0;
+         i < remainingHostBits;
+         i++)
+    {
+        subnetSize =
+            subnetSize * 2;
+    }
+
+
+    uint32_t mask;
+
+    if (newPrefix == 32)
+    {
+        mask = 0xFFFFFFFF;
+    }
+    else
+    {
+        mask =
+            0xFFFFFFFF <<
+            (32 - newPrefix);
+    }
+
+
+    char maskString[50];
+
+    numberToIP(mask,
+               maskString);
+
+    sprintf(result,
+
+            "\n===============================================\n"
+            "              SUBNETTING RESULT\n"
+            "===============================================\n"
+            "IP Address          : %s\n"
+            "Class               : %c\n"
+            "Number of Subnets   : %d\n"
+            "Borrowed Bits       : %d\n"
+            "New Prefix          : /%d\n"
+            "Subnet Mask         : %s\n"
+            "Subnet Size         : %u addresses\n"
+            "===============================================\n"
+            "%-10s %-22s %-22s\n"
+            "===============================================\n",
+
+            ip,
+            className,
+            totalSubnets,
+            borrowedBits,
+            newPrefix,
+            maskString,
+            subnetSize,
+
+            "Subnet",
+            "Subnet ID",
+            "Broadcast ID");
+
+
+    for (int i = 0;
+         i < totalSubnets;
+         i++)
+    {
+    
+        uint32_t network;
+
+        if (className == 'A')
+        {
+            uint32_t hostPart =
+                (uint32_t)i * subnetSize;
+
+            network =
+                ipToNumber(
+                    a,
+                    (hostPart >> 16) & 255,
+                    (hostPart >> 8) & 255,
+                    hostPart & 255);
+        }
+
+        else if (className == 'B')
+        {
+            uint32_t hostPart =
+                (uint32_t)i * subnetSize;
+
+            network =
+                ipToNumber(
+                    a,
+                    b,
+                    (hostPart >> 8) & 255,
+                    hostPart & 255);
+        }
+
+        else
+        {
+            uint32_t hostPart =
+                (uint32_t)i * subnetSize;
+
+            network =
+                ipToNumber(
+                    a,
+                    b,
+                    c,
+                    hostPart & 255);
+        }
+
+
+        uint32_t broadcast =
+            network + subnetSize - 1;
+
+
+        char subnetString[50];
+        char broadcastString[50];
+
+        numberToIP(network,
+                   subnetString);
+
+        numberToIP(broadcast,
+                   broadcastString);
+
+        char line[200];
+
+        sprintf(line,
+                "%-10d %-22s %-22s\n",
+                i + 1,
+                subnetString,
+                broadcastString);
+
+        strcat(result, line);
+    }
+
+    strcat(result,
+           "===============================================\n");
+
+
+    send(client_fd,
+         result,
+         sizeof(result),
+         0);
+
+    printf("\nSubnet table sent to client.\n");
+    
+    memset(ready, 0, sizeof(ready));
+
+    recv(client_fd,
+         ready,
+         sizeof(ready),
+         0);
+
+    memset(searchIP, 0, sizeof(searchIP));
+
+    recv(client_fd,
+         searchIP,
+         sizeof(searchIP),
+         0);
+
+    printf("\nSearch IP received: %s\n",
+           searchIP);
+
+    int sa, sb, sc, sd;
+
+    if (sscanf(searchIP,
+               "%d.%d.%d.%d",
+               &sa, &sb, &sc, &sd) != 4)
+    {
+        strcpy(searchResult,
+               "Invalid search IP address.");
+
+        send(client_fd,
+             searchResult,
+             sizeof(searchResult),
+             0);
+
+        close(client_fd);
+        close(server_fd);
+
+        return 0;
+    }
+
+    if (sa < 0 || sa > 255 ||
+        sb < 0 || sb > 255 ||
+        sc < 0 || sc > 255 ||
+        sd < 0 || sd > 255)
+    {
+        strcpy(searchResult,
+               "Invalid search IP address.");
+
+        send(client_fd,
+             searchResult,
+             sizeof(searchResult),
+             0);
+
+        close(client_fd);
+        close(server_fd);
+
+        return 0;
+    }
+
+
+    uint32_t searchValue =
+        ipToNumber(sa, sb, sc, sd);
+
+    int found = 0;
+
+
+    for (int i = 0;
+         i < totalSubnets;
+         i++)
+    {
+       
+        uint32_t network;
+
+        if (className == 'A')
+        {
+            uint32_t hostPart =
+                (uint32_t)i * subnetSize;
+
+            network =
+                ipToNumber(
+                    a,
+                    (hostPart >> 16) & 255,
+                    (hostPart >> 8) & 255,
+                    hostPart & 255);
+        }
+
+        else if (className == 'B')
+        {
+            uint32_t hostPart =
+                (uint32_t)i * subnetSize;
+
+            network =
+                ipToNumber(
+                    a,
+                    b,
+                    (hostPart >> 8) & 255,
+                    hostPart & 255);
+        }
+
+        else
+        {
+            uint32_t hostPart =
+                (uint32_t)i * subnetSize;
+
+            network =
+                ipToNumber(
+                    a,
+                    b,
+                    c,
+                    hostPart & 255);
+        }
+
+
+        uint32_t calculatedNetwork =
+            searchValue & mask;
+
+        if (calculatedNetwork == network)
+        {
+            char calculatedString[50];
+            char subnetString[50];
+            char broadcastString[50];
+
+            numberToIP(calculatedNetwork,
+                       calculatedString);
+
+            numberToIP(network,
+                       subnetString);
+
+            numberToIP(network + subnetSize - 1,
+                       broadcastString);
+
+            sprintf(searchResult,
+
+                    "\n===============================================\n"
+                    "              SUBNET FOUND\n"
+                    "===============================================\n"
+                    "IP Address          : %s\n"
+                    "Subnet Number       : %d\n"
+                    "Subnet ID           : %s\n"
+                    "Broadcast ID        : %s\n"
+                    "Subnet Mask         : %s\n"
+                    "IP AND Mask Result  : %s\n"
+                    "===============================================\n",
+
+                    searchIP,
+                    i + 1,
+                    subnetString,
+                    broadcastString,
+                    maskString,
+                    calculatedString);
+
+            found = 1;
+
+            break;
+        }
+    }
+
+    if (!found)
+    {
+        sprintf(searchResult,
+
+                "\n===============================================\n"
+                "             SUBNET NOT FOUND\n"
+                "===============================================\n"
+                "IP Address : %s\n"
+                "The IP does not belong to any generated subnet.\n"
+                "===============================================\n",
+
+                searchIP);
+    }
+
+
+    send(client_fd,
+         searchResult,
+         sizeof(searchResult),
+         0);
+
+    printf("Search result sent to client.\n");
+
+    close(client_fd);
+    close(server_fd);
 
     return 0;
 }
-```
 
 ## 2. Program Explanation
 
